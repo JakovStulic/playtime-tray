@@ -1,10 +1,12 @@
 use super::{Dashboard, Game, Message, Page, progress::duration};
+use iced::advanced::{Layout, Renderer as _, Widget, layout, renderer, widget::Tree};
 use iced::widget::{
-    button, column, container, mouse_area, progress_bar, row, scrollable, space, svg, text,
+    button, column, container, mouse_area, progress_bar, row, scrollable, space, stack, svg, text,
     text_input, tooltip,
 };
 use iced::{
-    Alignment::Center, Color, Element, Fill, Font, Theme, border, color, font, mouse, window,
+    Alignment::Center, Color, Element, Fill, Font, Length, Rectangle, Renderer, Size, Theme,
+    border, color, font, mouse, window,
 };
 use jiff::tz::TimeZone;
 use std::num::NonZeroU32;
@@ -83,6 +85,44 @@ fn tab(label: &'static str, page: Page, active: Page) -> Element<'static, Messag
         .into()
 }
 
+// Tiny Skia presents opaque XRGB buffers on Wayland. Draw a complete square
+// frame there so the transparent areas of a rounded frame cannot turn black.
+struct WindowFrame;
+
+impl Widget<Message, Theme, Renderer> for WindowFrame {
+    fn size(&self) -> Size<Length> {
+        Size::new(Fill, Fill)
+    }
+
+    fn layout(&mut self, _: &mut Tree, _: &Renderer, limits: &layout::Limits) -> layout::Node {
+        layout::Node::new(limits.max())
+    }
+
+    fn draw(
+        &self,
+        _: &Tree,
+        renderer: &mut Renderer,
+        _: &Theme,
+        _: &renderer::Style,
+        layout: Layout<'_>,
+        _: mouse::Cursor,
+        _: &Rectangle,
+    ) {
+        let radius = match renderer {
+            Renderer::Primary(_) => 16,
+            Renderer::Secondary(_) => 0,
+        };
+        renderer.fill_quad(
+            renderer::Quad {
+                bounds: layout.bounds(),
+                border: border::rounded(radius).width(1).color(LINE),
+                ..Default::default()
+            },
+            SURFACE,
+        );
+    }
+}
+
 pub(super) fn window(data: &Dashboard, id: window::Id) -> Element<'_, Message> {
     let icon = svg::Handle::from_memory(data.progress.svg().into_bytes());
     let title = mouse_area(
@@ -129,7 +169,7 @@ pub(super) fn window(data: &Dashboard, id: window::Id) -> Element<'_, Message> {
         text(date).size(13).color(MUTED).width(Fill).center()
     ]
     .spacing(13);
-    container(
+    let content = container(
         column![
             header,
             scrollable(content)
@@ -153,12 +193,10 @@ pub(super) fn window(data: &Dashboard, id: window::Id) -> Element<'_, Message> {
     .width(Fill)
     .height(Fill)
     .style(|_| container::Style {
-        background: Some(SURFACE.into()),
         text_color: Some(TEXT),
-        border: border::rounded(16).width(1).color(LINE),
         ..Default::default()
-    })
-    .into()
+    });
+    stack![Element::new(WindowFrame), content].into()
 }
 
 fn today(data: &Dashboard, icon: svg::Handle) -> Element<'_, Message> {

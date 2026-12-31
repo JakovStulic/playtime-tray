@@ -35,13 +35,13 @@ fn data() -> Dashboard {
 #[test]
 fn repeated_activation_reuses_the_window_until_it_is_closed() {
     let mut window = None;
-    let _ = present(&mut window, Progress::default());
+    let _ = present(&mut window);
     let first = window.unwrap();
-    let _ = present(&mut window, Progress::default());
+    let _ = present(&mut window);
     assert_eq!(window, Some(first));
     let _ = hide(&mut window);
     assert!(window.is_none());
-    let _ = present(&mut window, Progress::default());
+    let _ = present(&mut window);
     assert_ne!(window, Some(first));
     assert_eq!(compact_size(Size::new(1920., 1080.)), SIZE);
     let small = compact_size(Size::new(360., 480.));
@@ -73,6 +73,16 @@ fn panel_click_and_menu_use_the_daemon_channel() {
 fn render_compact_views_and_click_controls() {
     let mut data = data();
     let id = window::Id::unique();
+    // Keep CI independent of graphics drivers. Exercise the transparent
+    // presentation path explicitly with PLAYTIME_PREVIEW_BACKEND=wgpu.
+    let backend = std::env::var("PLAYTIME_PREVIEW_BACKEND").unwrap_or_else(|_| "tiny-skia".into());
+    let mut renderer = iced::futures::executor::block_on(Renderer::new(
+        Font::DEFAULT,
+        Pixels(16.0),
+        Some(&backend),
+    ))
+    .expect("requested preview renderer is unavailable");
+    let rounded = matches!(renderer, Renderer::Primary(_));
     for name in [
         "today", "expanded", "settings", "short", "empty", "paused", "over", "small",
     ] {
@@ -113,7 +123,6 @@ fn render_compact_views_and_click_controls() {
             SIZE
         };
         data.narrow = bounds.width < 380.0;
-        let mut renderer = Renderer::new(Font::DEFAULT, Pixels(16.0));
         let mut ui = UserInterface::build(
             view::window(&data, id),
             bounds,
@@ -140,6 +149,20 @@ fn render_compact_views_and_click_controls() {
             1.0,
             Color::TRANSPARENT,
         );
+        let width = bounds.width as usize;
+        let height = bounds.height as usize;
+        let pixel = |x, y| &pixels[(y * width + x) * 4..][..4];
+        for x in [0, width - 1] {
+            for y in [0, height - 1] {
+                if rounded {
+                    assert_eq!(pixel(x, y), [0, 0, 0, 0], "{name} corner at {x},{y}");
+                } else {
+                    assert_eq!(pixel(x, y)[3], 255);
+                    assert_ne!(pixel(x, y)[..3], [0, 0, 0]);
+                }
+            }
+        }
+        assert_eq!(pixel(18, 18)[3], 255);
         assert!(
             pixels
                 .as_chunks::<4>()

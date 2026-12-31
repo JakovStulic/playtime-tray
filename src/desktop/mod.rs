@@ -1,5 +1,6 @@
 //! An Iced daemon owns the recorder. Closing the window only releases its UI.
 mod progress;
+mod registration;
 mod tray;
 mod view;
 
@@ -141,6 +142,9 @@ pub fn run() -> Result<()> {
     let panel = Panel::new(events.clone(), data.progress)
         .spawn()
         .map_err(|e| format!("Could not register the tray icon with Plasma. {e}"))?;
+    if let Err(error) = registration::ensure_window_icon() {
+        eprintln!("Could not register the taskbar icon ({error}). Tracking will continue.");
+    }
     let next = start_watcher(watcher, events)?;
     println!("Tray icon registered. Opening the Playtime Tray window.");
     println!("Close the window to keep tracking. Choose Quit or press Ctrl+C to save and stop.");
@@ -156,7 +160,7 @@ pub fn run() -> Result<()> {
     iced::daemon(
         move || {
             let (mut app, messages) = boot.take().expect("daemon boots once");
-            let show = present(&mut app.window, app.data.progress);
+            let show = present(&mut app.window);
             (app, Task::batch([Task::stream(messages), show]))
         },
         Desktop::update,
@@ -307,7 +311,7 @@ impl Desktop {
                     .unwrap_or_default();
                 self.data
                     .refresh(self.data.date, &self.recorder, &mut self.names)?;
-                return Ok(present(&mut self.window, self.data.progress));
+                return Ok(present(&mut self.window));
             }
             Message::Hide(id) if self.window == Some(id) => {
                 self.data.expanded = None;
@@ -370,7 +374,7 @@ fn compact_size(screen: Size) -> Size {
     )
 }
 
-fn present(window: &mut Option<window::Id>, progress: Progress) -> Task<Message> {
+fn present(window: &mut Option<window::Id>) -> Task<Message> {
     if let Some(id) = *window {
         return Task::batch([window::minimize(id, false), window::gain_focus(id)]);
     }
@@ -388,8 +392,9 @@ fn present(window: &mut Option<window::Id>, progress: Progress) -> Task<Message>
         resizable: false,
         ..Default::default()
     };
-    settings.platform_specific.application_id = "playtime-tray".into();
-    let mut image = progress::pixmaps(&progress.svg()).pop().unwrap();
+    settings.platform_specific.application_id = registration::APP_ID.into();
+    // X11 uses these pixels directly. Wayland looks up the desktop entry.
+    let mut image = progress::pixmaps(playtime_tray::icons::IDLE).pop().unwrap();
     for argb in image.data.as_chunks_mut::<4>().0 {
         argb.rotate_left(1);
     }

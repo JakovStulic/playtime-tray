@@ -19,6 +19,17 @@ The window opens to **Today** if you have a saved daily limit. Otherwise it open
 - **Hover** over the icon for a summary. The ring fills as you play. For limits longer than 20 minutes, it turns amber with 20 minutes left. It turns red at the limit and stays full as play continues.
 - **Right-click** the icon for Today, Settings or **Quit**. Quit saves the final interval and stops tracking. You can also quit from Settings or press **Ctrl+C** in the launching terminal.
 
+### Window appearance
+
+The taskbar uses a fixed controller icon. The tray icon and window header show live progress. To help Plasma identify an uninstalled build, `--tray` creates two files under `$XDG_DATA_HOME` (normally `~/.local/share`) when needed.
+
+- `applications/playtime-tray.desktop` identifies the window and points to the current executable. The entry stays hidden from the application menu.
+- `icons/hicolor/scalable/apps/playtime-tray.svg` provides the controller artwork.
+
+Playtime Tray leaves existing files intact and skips registration if it finds an installed desktop entry. This does not enable autostart. If you move a development build, you can remove its generated desktop entry and launch the new build to recreate it.
+
+The default renderer supports transparent, rounded corners. The software fallback uses square corners to avoid black patches on Wayland. To force the fallback, run `ICED_BACKEND=tiny-skia cargo run --locked -- --tray`.
+
 ## Terminal mode
 
 The terminal watcher runs without a window or tray icon. To switch to the desktop, press **Ctrl+C** to save and quit, then run `cargo run --locked -- --tray`. Both modes share the same data and only one watcher can run at a time.
@@ -66,7 +77,7 @@ Use stable Rust with Cargo, rustfmt, Clippy, a C compiler and system time zone d
 
 Cargo downloads dependencies on the first build. The tracker uses `keyvalues-parser` for Steam files, `nix` for Linux clocks, polling and signals, `jiff` for local dates and time zones, `dbus` for sleep notifications and `rusqlite` with bundled SQLite for storage.
 
-The desktop mode uses Iced with the Tiny Skia software renderer on Wayland or X11. It sends icons rendered by `resvg` to Plasma through `ksni`. It needs a graphical session with a D-Bus session bus and a system tray that supports StatusNotifierItem.
+The desktop mode uses Iced with wgpu and a Tiny Skia fallback on Wayland or X11. It sends icons rendered by `resvg` to Plasma through `ksni`. It needs a graphical session with a D-Bus session bus and a system tray that supports StatusNotifierItem.
 
 Run the same checks as CI from the repository root.
 
@@ -76,7 +87,7 @@ Run the same checks as CI from the repository root.
 
 This checks formatting, runs Clippy, builds the tracker and tests Steam detection, timing, storage, the [tray artwork](assets/icons/README.md) and desktop interactions. The tests use simulated clocks, temporary databases and synthetic Steam files. They run without Steam or a graphical session.
 
-To inspect the Iced layouts with sample data, render the test views to PNG files.
+To inspect the Iced layouts with sample data, render the test views to PNG files. Tests use Tiny Skia by default. Set `PLAYTIME_PREVIEW_BACKEND=wgpu` to test transparent corners on a system with a compatible graphics driver.
 
 ```sh
 mkdir -p target/previews

@@ -17,13 +17,16 @@ use std::time::Duration;
 type Result<T> = std::result::Result<T, Box<dyn Error>>;
 const DATABASE: &str = "playtime.sqlite3";
 
-pub fn data_directory() -> Result<PathBuf> {
-    let base = env::var_os("XDG_DATA_HOME")
+pub fn data_home() -> Result<PathBuf> {
+    env::var_os("XDG_DATA_HOME")
         .map(PathBuf::from)
         .filter(|p| p.is_absolute())
         .or_else(|| env::home_dir().map(|home| home.join(".local/share")))
-        .ok_or("Cannot find a home directory for playtime history")?;
-    Ok(base.join("playtime-tray"))
+        .ok_or_else(|| "Cannot find a home directory for playtime history".into())
+}
+
+pub fn data_directory() -> Result<PathBuf> {
+    Ok(data_home()?.join("playtime-tray"))
 }
 
 fn lock_directory(dir: &Path) -> Result<File> {
