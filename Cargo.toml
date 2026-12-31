@@ -5,3 +5,9 @@ edition = "2024"
 description = "A Linux system tray app for tracking Steam playtime"
 license = "MIT"
 publish = false
+
+[dependencies]
+keyvalues-parser = "0.2.4"
+
+[dev-dependencies]
+tempfile = { version = "3.27.0", default-features = false }

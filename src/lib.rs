@@ -1,4 +1,6 @@
-//! Shared resources for Playtime Tray.
+//! Local Steam detection and shared resources for Playtime Tray.
+
+pub mod steam;
 
 /// Embed the artwork so the installed app can run from any working directory.
 pub mod icons {
