@@ -1,6 +1,8 @@
 //! Local SQLite history. A single writer checkpoints all open games and the
 //! non-overlapping daily total together. Readers see only committed totals.
 
+mod history;
+pub use history::{History, HistoryDay, Period, Summary};
 mod reminders;
 pub use reminders::{Alert, Reminders};
 

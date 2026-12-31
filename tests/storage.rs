@@ -3,7 +3,7 @@ use jiff::{
     civil::{Date, date},
 };
 use playtime_tray::steam::{AppId, GameNames};
-use playtime_tray::storage::{Alert, Recorder, Reminders, saved_day};
+use playtime_tray::storage::{Alert, Period, Recorder, Reminders, saved_day};
 use playtime_tray::tracking::{Change, Day, Sample};
 use rusqlite::Connection;
 use std::collections::BTreeSet;
@@ -522,4 +522,65 @@ fn editing_below_elapsed_does_not_notify_or_consume_the_day() {
         .is_err()
     );
     assert_eq!(r.day(start().date()).unwrap().limit_minutes, Some(3));
+}
+
+#[test]
+fn history_includes_live_overlap_without_writing_or_double_counting() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut r = open(dir.path());
+    configure(&mut r, 0, 1, 0, true);
+    scan(&mut r, at(0), &[A, B]);
+    scan(&mut r, at(60), &[A, B]);
+    let date = start().date();
+    let mut names = GameNames::default();
+    let window = r.history(date, Period::Week, &mut names).unwrap();
+    assert_eq!(window.first_tracked, date);
+    assert_eq!(window.days.len(), 7);
+    assert_eq!(window.summary().over, 0);
+    scan(&mut r, at(77), &[A, B]);
+    let stats = r
+        .history(date, Period::ThirtyDays, &mut names)
+        .unwrap()
+        .summary();
+    assert_eq!((stats.active, stats.tracked, stats.over), (1, 1, 1));
+    assert_eq!(stats.total, seconds(77));
+    assert_eq!(stats.average, stats.total);
+    assert_eq!(stats.games[&A], seconds(77));
+    assert_eq!(stats.games[&B], seconds(77));
+    assert_eq!(saved(dir.path(), date).total, seconds(60));
+}
+
+#[test]
+fn history_preserves_targets_and_includes_gaps_only_since_tracking_began() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut names = GameNames::default();
+    let mut r = open(dir.path());
+    configure(&mut r, 0, 2, 0, true);
+    scan(&mut r, at(0), &[A]);
+    scan(&mut r, at(180), &[]);
+    drop(r);
+    let today = date(2027, 1, 3);
+    let r = Recorder::open(dir.path(), today, NonZeroU32::new(120), &mut names).unwrap();
+    for period in [Period::Week, Period::ThirtyDays] {
+        let window = r.history(today, period, &mut names).unwrap();
+        let n = period.days() as usize;
+        assert_eq!(window.days.len(), n);
+        assert_eq!(window.days[n - 4].date, start().date());
+        assert_eq!(window.days[n - 4].play.limit_minutes, Some(2));
+        assert_eq!(window.days[n - 3].play.limit_minutes, None);
+        assert_eq!(window.days[n - 1].play.limit_minutes, Some(120));
+        let stats = window.summary();
+        assert_eq!((stats.active, stats.tracked, stats.over), (1, 4, 1));
+        assert_eq!(stats.average, seconds(45));
+        assert_eq!(stats.games[&A], seconds(180));
+    }
+    let old = r
+        .history(date(2026, 12, 30), Period::Week, &mut names)
+        .unwrap();
+    assert_eq!(old.summary().tracked, 0);
+    assert_eq!(old.summary().average, Duration::ZERO);
+    let count: i64 = db(dir.path())
+        .query_row("SELECT count(*) FROM days", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(count, 2);
 }

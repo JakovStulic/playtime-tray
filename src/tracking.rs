@@ -18,7 +18,7 @@ pub enum Change {
     Stopped(AppId, Duration),
 }
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub struct Day {
     /// Time with at least one active game.
     pub total: Duration,
