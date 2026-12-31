@@ -7,9 +7,11 @@ license = "MIT"
 publish = false
 
 [dependencies]
+dbus = { version = "0.9.12", features = ["vendored", "stdfd"] }
 jiff = { version = "1.1.1", default-features = false, features = ["tz-system", "tzdb-zoneinfo"] }
 keyvalues-parser = "0.2.4"
 nix = { version = "0.32", features = ["poll", "signal", "time"] }
+rusqlite = { version = "0.44", default-features = false, features = ["bundled"] }
 
 [dev-dependencies]
 tempfile = { version = "3.27.0", default-features = false }

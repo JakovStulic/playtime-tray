@@ -9,6 +9,7 @@ use std::path::{Path, PathBuf};
 pub struct GameNames {
     roots: Vec<PathBuf>,
     cache: BTreeMap<AppId, String>,
+    saved: BTreeMap<AppId, String>,
 }
 
 impl GameNames {
@@ -26,7 +27,14 @@ impl GameNames {
         }
         Self {
             roots,
-            cache: BTreeMap::new(),
+            ..Self::default()
+        }
+    }
+
+    /// Prefer a current manifest, but keep the last known name after uninstall.
+    pub(crate) fn remember(&mut self, id: AppId, name: String) {
+        if !name.is_empty() && !name.contains(char::is_control) {
+            self.saved.insert(id, name);
         }
     }
 
@@ -40,7 +48,10 @@ impl GameNames {
                 return name;
             }
         }
-        format!("Steam app {id}")
+        self.saved
+            .get(&id)
+            .cloned()
+            .unwrap_or_else(|| format!("Steam app {id}"))
     }
 }
 

@@ -1,6 +1,7 @@
 //! Local Steam detection, playtime tracking and shared resources for Playtime Tray.
 
 pub mod steam;
+pub mod storage;
 pub mod tracking;
 
 /// Embed the artwork so the installed app can run from any working directory.

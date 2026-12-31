@@ -1,18 +1,33 @@
 mod linux;
+mod sleep;
 
 use jiff::civil::Date;
 use playtime_tray::steam::{GameNames, running_apps};
-use playtime_tray::tracking::{Change, Tracker};
+use playtime_tray::storage::{Recorder, data_directory, saved_day};
+use playtime_tray::tracking::{Change, Day};
 use std::error::Error;
+use std::num::NonZeroU32;
 use std::process::ExitCode;
 use std::time::Duration;
 
-const HELP: &str = "Usage: playtime-tray [--once]\nTrack Steam playtime until Ctrl+C, or list running games once with --once.";
+const HELP: &str = "Usage: playtime-tray [--limit MINUTES | --today | --once]
+  No arguments     Track Steam playtime until Ctrl+C
+  --limit MINUTES  Set the daily target for today and future days, then track
+  --today          Show today's last saved totals
+  --once           List running games without accessing history";
 
 fn main() -> ExitCode {
     let args: Vec<_> = std::env::args_os().skip(1).collect();
     let result = match args.as_slice() {
-        [] => watch(),
+        [] => watch(None),
+        [flag, value] if flag == "--limit" => {
+            let Some(limit) = value.to_str().and_then(|v| v.parse::<NonZeroU32>().ok()) else {
+                eprintln!("The daily target must be a positive whole number of minutes.");
+                return ExitCode::from(2);
+            };
+            watch(Some(limit))
+        }
+        [arg] if arg == "--today" => today(),
         [arg] if arg == "--once" => snapshot(),
         [arg] if arg == "-h" || arg == "--help" => {
             println!("{HELP}");
@@ -42,20 +57,31 @@ fn snapshot() -> Result<(), Box<dyn Error>> {
     Ok(())
 }
 
-fn watch() -> Result<(), Box<dyn Error>> {
-    let watcher = linux::Watcher::new()?;
+fn today() -> Result<(), Box<dyn Error>> {
+    let mut names = GameNames::default();
+    let date = jiff::ZonedDateTime::now().date();
+    let day = saved_day(&data_directory()?, date, &mut names)?;
+    print_day(&day, date, &mut names);
+    Ok(())
+}
+
+fn watch(limit: Option<NonZeroU32>) -> Result<(), Box<dyn Error>> {
+    let mut watcher = linux::Watcher::new()?;
     let mut names = GameNames::discover();
-    let mut tracker = Tracker::default();
     let start = linux::sample()?;
     let mut date = start.local.date();
+    let mut tracker = Recorder::open(&data_directory()?, date, limit, &mut names)?;
     let mut initial = true;
     let mut unavailable = false;
     println!(
         "Watching Steam launches. Times are seconds since startup. Press Ctrl+C for a final summary."
     );
-    println!("Daily totals cover this run only. Durations use h:mm:ss.");
+    println!("Daily totals are saved locally. Durations use h:mm:ss.");
+    if let Some(day) = tracker.day(date) {
+        print_day(day, date, &mut names);
+    }
 
-    loop {
+    'watch: loop {
         let scan = running_apps();
         let now = linux::sample()?;
         let elapsed = (now.monotonic - start.monotonic).as_secs();
@@ -70,23 +96,27 @@ fn watch() -> Result<(), Box<dyn Error>> {
                 }
 
                 let today = now.local.date();
-                let before = minutes(&tracker, today);
-                let changes = tracker.observe(now, &active)?;
-                if date != today && tracker.day(date).is_some() {
-                    print_day(&tracker, date, &mut names);
+                let before = tracker.minutes(today);
+                let changes = tracker.observe(now, &active, &mut names)?;
+                if date != today
+                    && let Some(day) = tracker.day(date)
+                {
+                    print_day(day, date, &mut names);
                 }
                 let stopped = changes
                     .iter()
                     .any(|change| matches!(change, Change::Stopped(..)));
                 print_changes(changes, &mut names, elapsed, initial);
-                if stopped || date != today || minutes(&tracker, today) != before {
-                    print_day(&tracker, today, &mut names);
+                if (stopped || date != today || tracker.minutes(today) != before)
+                    && let Some(day) = tracker.day(today)
+                {
+                    print_day(day, today, &mut names);
                 }
                 date = today;
                 initial = false;
             }
             Err(error) => {
-                tracker.pause();
+                tracker.pause(now.local.timestamp(), &mut names)?;
                 if !unavailable {
                     eprintln!("[{elapsed}s] Timing paused. Process scan failed ({error}).");
                     unavailable = true;
@@ -95,18 +125,31 @@ fn watch() -> Result<(), Box<dyn Error>> {
         }
 
         let seconds = if tracker.is_playing() { 1 } else { 3 };
-        if watcher.wait_for_quit(Duration::from_secs(seconds))? {
-            let now = linux::sample()?;
-            let today = now.local.date();
-            tracker.advance(now)?;
-            println!("\nFinal summary");
-            if date != today && tracker.day(date).is_some() {
-                print_day(&tracker, date, &mut names);
+        loop {
+            match watcher.wait(Duration::from_secs(seconds))? {
+                linux::Event::Scan => break,
+                linux::Event::Sleep(delay) => {
+                    tracker.suspend(linux::sample()?, &mut names)?;
+                    drop(delay);
+                }
+                linux::Event::Quit => break 'watch,
             }
-            print_day(&tracker, today, &mut names);
-            return Ok(());
         }
     }
+
+    let now = linux::sample()?;
+    let today = now.local.date();
+    tracker.finish(now, &mut names)?;
+    println!("\nFinal summary");
+    if date != today
+        && let Some(day) = tracker.day(date)
+    {
+        print_day(day, date, &mut names);
+    }
+    if let Some(day) = tracker.day(today) {
+        print_day(day, today, &mut names);
+    }
+    Ok(())
 }
 
 fn print_changes(changes: Vec<Change>, names: &mut GameNames, elapsed: u64, initial: bool) {
@@ -127,16 +170,11 @@ fn print_changes(changes: Vec<Change>, names: &mut GameNames, elapsed: u64, init
     }
 }
 
-fn minutes(tracker: &Tracker, date: Date) -> u64 {
-    tracker.day(date).map_or(0, |day| day.total.as_secs() / 60)
-}
-
-fn print_day(tracker: &Tracker, date: Date, names: &mut GameNames) {
-    let Some(day) = tracker.day(date) else {
-        println!("{date} · No playtime recorded.");
-        return;
-    };
-    println!("{date} · total {}", format_time(day.total));
+fn print_day(day: &Day, date: Date, names: &mut GameNames) {
+    let target = day
+        .limit_minutes
+        .map_or_else(String::new, |m| format!(" · target {m} min"));
+    println!("{date} · total {}{target}", format_time(day.total));
     let mut games: Vec<_> = day.games.iter().collect();
     games.sort_by_key(|&(_, time)| std::cmp::Reverse(*time));
     for (&id, &time) in games {

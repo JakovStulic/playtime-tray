@@ -1,0 +1,344 @@
+//! Local SQLite history. A single writer checkpoints all open games and the
+//! non-overlapping daily total together. Readers see only committed totals.
+
+use crate::steam::{AppId, GameNames};
+use crate::tracking::{Change, Day, Interval, Sample, Tracker};
+use jiff::{Timestamp, civil::Date};
+use rusqlite::{Connection, OpenFlags, OptionalExtension, params};
+use std::collections::BTreeSet;
+use std::env;
+use std::error::Error;
+use std::fs::{DirBuilder, File, TryLockError};
+use std::num::NonZeroU32;
+use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+type Result<T> = std::result::Result<T, Box<dyn Error>>;
+const DATABASE: &str = "playtime.sqlite3";
+
+pub fn data_directory() -> Result<PathBuf> {
+    let base = env::var_os("XDG_DATA_HOME")
+        .map(PathBuf::from)
+        .filter(|p| p.is_absolute())
+        .or_else(|| env::home_dir().map(|home| home.join(".local/share")))
+        .ok_or("Cannot find a home directory for playtime history")?;
+    Ok(base.join("playtime-tray"))
+}
+
+fn lock_directory(dir: &Path) -> Result<File> {
+    DirBuilder::new().recursive(true).mode(0o700).create(dir)?;
+    let file = File::options()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .mode(0o600)
+        .open(dir.join("watcher.lock"))?;
+    match file.try_lock() {
+        Ok(()) => Ok(file),
+        Err(TryLockError::WouldBlock) => Err("A Playtime Tray watcher is already running".into()),
+        Err(TryLockError::Error(e)) => Err(e.into()),
+    }
+}
+
+fn check_schema(db: &Connection, create: bool) -> Result<()> {
+    let version: i64 = db.query_row("PRAGMA user_version", [], |row| row.get(0))?;
+    match version {
+        1 => Ok(()),
+        0 if create && !db.prepare("SELECT 1 FROM sqlite_schema")?.exists([])? => {
+            db.execute_batch(include_str!("schema.sql"))?;
+            Ok(())
+        }
+        _ => Err(format!("Unsupported playtime database version {version}").into()),
+    }
+}
+
+fn ensure_day(db: &Connection, date: Date) -> rusqlite::Result<()> {
+    db.execute(
+        "INSERT INTO days(local_day, limit_minutes)
+         SELECT ?1, limit_minutes FROM settings WHERE id = 1
+         ON CONFLICT(local_day) DO NOTHING",
+        [date.to_string()],
+    )?;
+    Ok(())
+}
+
+fn duration(row: &rusqlite::Row<'_>, column: usize) -> rusqlite::Result<Duration> {
+    let ns: i64 = row.get(column)?;
+    let ns = u64::try_from(ns).map_err(|_| rusqlite::Error::IntegralValueOutOfRange(column, ns))?;
+    Ok(Duration::from_nanos(ns))
+}
+
+fn read_day(db: &Connection, date: Date, names: &mut GameNames) -> Result<Day> {
+    let key = date.to_string();
+    let mut day = db
+        .query_row(
+            "SELECT total_ns, limit_minutes FROM days WHERE local_day = ?1",
+            [&key],
+            |row| {
+                Ok(Day {
+                    total: duration(row, 0)?,
+                    limit_minutes: row.get(1)?,
+                    ..Day::default()
+                })
+            },
+        )
+        .optional()?
+        .unwrap_or_default();
+    let mut stmt = db.prepare(
+        "SELECT app_id, name, sum(elapsed_ns) FROM segments JOIN games USING(app_id)
+         WHERE local_day = ?1 GROUP BY app_id HAVING sum(elapsed_ns) > 0",
+    )?;
+    let mut rows = stmt.query([key])?;
+    while let Some(row) = rows.next()? {
+        let id = AppId::new(row.get(0)?).ok_or("Invalid Steam app ID")?;
+        names.remember(id, row.get(1)?);
+        day.games.insert(id, duration(row, 2)?);
+    }
+    Ok(day)
+}
+
+/// A snapshot never creates files or closes a live watcher's open segments.
+pub fn saved_day(dir: &Path, date: Date, names: &mut GameNames) -> Result<Day> {
+    let path = dir.join(DATABASE);
+    if !path.try_exists()? {
+        return Ok(Day::default());
+    }
+    let mut db = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+    let tx = db.transaction()?;
+    check_schema(&tx, false)?;
+    read_day(&tx, date, names)
+}
+
+pub struct Recorder {
+    db: Connection,
+    _lock: File,
+    tracker: Tracker,
+    date: Date,
+    // These IDs match the open rows at the last successful commit.
+    recording: BTreeSet<AppId>,
+    pending: Vec<Interval>,
+}
+
+impl Recorder {
+    pub fn open(
+        dir: &Path,
+        date: Date,
+        limit: Option<NonZeroU32>,
+        names: &mut GameNames,
+    ) -> Result<Self> {
+        let lock = lock_directory(dir)?;
+        let path = dir.join(DATABASE);
+        File::options()
+            .create(true)
+            .truncate(false)
+            .write(true)
+            .mode(0o600)
+            .open(&path)?;
+        let mut db = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_WRITE)?;
+        db.pragma_update(None, "foreign_keys", true)?;
+        let tx = db.transaction()?;
+        check_schema(&tx, true)?;
+        // The lock proves any remaining open rows belong to an interrupted run.
+        // Never reconstruct elapsed time from the gap between processes.
+        close_all(&tx)?;
+        ensure_day(&tx, date)?;
+        if let Some(minutes) = limit {
+            tx.execute(
+                "UPDATE settings SET limit_minutes = ?1 WHERE id = 1",
+                [minutes.get()],
+            )?;
+            tx.execute(
+                "UPDATE days SET limit_minutes = ?1 WHERE local_day = ?2",
+                params![minutes.get(), date.to_string()],
+            )?;
+        }
+        let mut tracker = Tracker::default();
+        tracker.restore_day(date, read_day(&tx, date, names)?);
+        tx.commit()?;
+        Ok(Self {
+            db,
+            _lock: lock,
+            tracker,
+            date,
+            recording: BTreeSet::new(),
+            pending: Vec::new(),
+        })
+    }
+
+    pub fn day(&self, date: Date) -> Option<&Day> {
+        self.tracker.day(date)
+    }
+
+    pub fn is_playing(&self) -> bool {
+        self.tracker.is_playing()
+    }
+
+    pub fn observe(
+        &mut self,
+        now: Sample,
+        active: &BTreeSet<AppId>,
+        names: &mut GameNames,
+    ) -> Result<Vec<Change>> {
+        let today = now.local.date();
+        let at = now.local.timestamp();
+        let before = self.minutes(today);
+        let split = self.advance(now)?;
+        let changes = self.tracker.set_active(active);
+        // Keep --today in sync with each printed minute, even after a restart.
+        if self.minutes(today) != before
+            || split
+            || today != self.date
+            || active != &self.recording
+            || self.pending.len() > 1
+        {
+            self.checkpoint(today, at, active, split, names)?;
+        }
+        Ok(changes)
+    }
+
+    pub fn minutes(&self, date: Date) -> u64 {
+        self.day(date).map_or(0, |day| day.total.as_secs() / 60)
+    }
+
+    fn advance(&mut self, now: Sample) -> Result<bool> {
+        let split = self.tracker.advance_with(now, |part| {
+            if let Some(prev) = self.pending.last_mut().filter(|p| p.date == part.date) {
+                prev.elapsed += part.elapsed;
+                prev.end = part.end;
+            } else {
+                self.pending.push(part);
+            }
+        })?;
+        Ok(split)
+    }
+
+    /// Save through the sleep notification and require a fresh scan on wake.
+    pub fn suspend(&mut self, now: Sample, names: &mut GameNames) -> Result<()> {
+        let today = now.local.date();
+        let at = now.local.timestamp();
+        self.advance(now)?;
+        self.tracker.pause();
+        if !self.recording.is_empty() || self.date != today {
+            self.checkpoint(today, at, &BTreeSet::new(), true, names)?;
+        }
+        Ok(())
+    }
+
+    /// End segments at the last good scan. If the same game is present after
+    /// recovery it keeps its launch duration and starts a fresh segment.
+    pub fn pause(&mut self, at: Timestamp, names: &mut GameNames) -> Result<()> {
+        self.tracker.pause();
+        if !self.recording.is_empty() {
+            self.checkpoint(self.date, at, &BTreeSet::new(), true, names)?;
+        }
+        Ok(())
+    }
+
+    pub fn finish(&mut self, now: Sample, names: &mut GameNames) -> Result<()> {
+        self.observe(now, &BTreeSet::new(), names)?;
+        Ok(())
+    }
+
+    fn checkpoint(
+        &mut self,
+        today: Date,
+        at: Timestamp,
+        active: &BTreeSet<AppId>,
+        split: bool,
+        names: &mut GameNames,
+    ) -> Result<()> {
+        let tx = self.db.transaction()?;
+        let mut date = self.date;
+        // A delayed scan can span more than one local midnight. Each part
+        // belongs to the games that were running before this scan.
+        for part in &self.pending {
+            if date != part.date {
+                close_all(&tx)?;
+                date = part.date;
+                ensure_day(&tx, date)?;
+                for &id in &self.recording {
+                    start_segment(&tx, id, date, part.start)?;
+                }
+            }
+            let ns = i64::try_from(part.elapsed.as_nanos())?;
+            tx.execute(
+                "UPDATE days SET total_ns = total_ns + ?1 WHERE local_day = ?2",
+                params![ns, date.to_string()],
+            )?;
+            tx.execute(
+                "UPDATE segments SET elapsed_ns = elapsed_ns + ?1, checkpoint_utc_ms = ?2
+                        WHERE end_utc_ms IS NULL",
+                params![ns, part.end.as_millisecond()],
+            )?;
+        }
+        let restart = split || date != today;
+        if restart {
+            close_all(&tx)?;
+        } else {
+            for id in self.recording.difference(active) {
+                tx.execute(
+                    "UPDATE segments SET end_utc_ms = checkpoint_utc_ms
+                            WHERE app_id = ?1 AND end_utc_ms IS NULL",
+                    [id.get()],
+                )?;
+            }
+        }
+        if today != date {
+            ensure_day(&tx, today)?;
+        }
+        for &id in active {
+            if !self.recording.contains(&id) {
+                save_game(&tx, id, names)?;
+            }
+            if restart || !self.recording.contains(&id) {
+                start_segment(&tx, id, today, at)?;
+            }
+        }
+        tx.commit()?;
+        self.pending.clear();
+        self.recording.clone_from(active);
+        if self.date != today {
+            self.tracker
+                .restore_day(today, read_day(&self.db, today, names)?);
+            self.date = today;
+        }
+        Ok(())
+    }
+}
+
+fn close_all(db: &Connection) -> rusqlite::Result<()> {
+    db.execute(
+        "UPDATE segments SET end_utc_ms = checkpoint_utc_ms WHERE end_utc_ms IS NULL",
+        [],
+    )?;
+    Ok(())
+}
+
+fn start_segment(db: &Connection, id: AppId, date: Date, at: Timestamp) -> rusqlite::Result<()> {
+    db.execute(
+        "INSERT INTO segments(app_id, local_day, start_utc_ms, checkpoint_utc_ms)
+                VALUES (?1, ?2, ?3, ?3)",
+        params![id.get(), date.to_string(), at.as_millisecond()],
+    )?;
+    Ok(())
+}
+
+fn save_game(db: &Connection, id: AppId, names: &mut GameNames) -> rusqlite::Result<()> {
+    if let Some(name) = db
+        .query_row(
+            "SELECT name FROM games WHERE app_id = ?1",
+            [id.get()],
+            |r| r.get(0),
+        )
+        .optional()?
+    {
+        names.remember(id, name);
+    }
+    db.execute(
+        "INSERT INTO games(app_id, name) VALUES (?1, ?2)
+                            ON CONFLICT(app_id) DO UPDATE SET name = excluded.name",
+        params![id.get(), names.name(id)],
+    )?;
+    Ok(())
+}
