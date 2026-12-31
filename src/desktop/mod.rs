@@ -142,6 +142,8 @@ pub fn run() -> Result<()> {
         .spawn()
         .map_err(|e| format!("Could not register the tray icon with Plasma. {e}"))?;
     let next = start_watcher(watcher, events)?;
+    println!("Tray icon registered. Opening the Playtime Tray window.");
+    println!("Close the window to keep tracking. Choose Quit or press Ctrl+C to save and stop.");
     let state = Desktop {
         data,
         recorder,

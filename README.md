@@ -21,7 +21,7 @@ The window opens to **Today** if you have a saved daily limit. Otherwise it open
 
 ## Terminal mode
 
-The terminal watcher and tray share the same data. Run one watcher at a time.
+The terminal watcher runs without a window or tray icon. To switch to the desktop, press **Ctrl+C** to save and quit, then run `cargo run --locked -- --tray`. Both modes share the same data and only one watcher can run at a time.
 
 ```sh
 cargo run --locked

@@ -12,9 +12,9 @@ use std::process::ExitCode;
 use std::time::Duration;
 
 const HELP: &str = "Usage: playtime-tray [--tray | --limit MINUTES | --today | --once]
-  No arguments     Track Steam playtime until Ctrl+C
-  --tray           Open the Plasma tray and Today window
-  --limit MINUTES  Set the daily target for today and future days, then track
+  No arguments     Track Steam playtime in the terminal without a tray icon
+  --tray           Open the Plasma tray and window with Today and Settings
+  --limit MINUTES  Set the daily target and start the terminal watcher
   --today          Show today's last saved totals
   --once           List running games without accessing history";
 
@@ -76,9 +76,9 @@ fn watch(limit: Option<NonZeroU32>) -> Result<(), Box<dyn Error>> {
     let mut tracker = Recorder::open(&data_directory()?, date, limit, &mut names)?;
     let mut initial = true;
     let mut unavailable = false;
-    println!(
-        "Watching Steam launches. Times are seconds since startup. Press Ctrl+C for a final summary."
-    );
+    println!("Terminal mode (no tray icon). Press Ctrl+C to save and quit.");
+    println!("For the tray icon and Settings, restart with --tray.");
+    println!("Watching Steam launches. Times are seconds since startup.");
     println!("Daily totals are saved locally. Durations use h:mm:ss.");
     if let Some(day) = tracker.day(date) {
         print_day(day, date, &mut names);
