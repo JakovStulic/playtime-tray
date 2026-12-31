@@ -23,10 +23,10 @@ The window opens to **Today** if you have a saved daily limit. Otherwise it open
 
 The taskbar uses a fixed controller icon. The tray icon and window header show live progress. To help Plasma identify an uninstalled build, `--tray` creates two files under `$XDG_DATA_HOME` (normally `~/.local/share`) when needed.
 
-- `applications/playtime-tray.desktop` identifies the window and points to the current executable. The entry stays hidden from the application menu.
+- `applications/playtime-tray.desktop` identifies the window and specifies the full paths to the executable and icon. The entry stays hidden from the application menu.
 - `icons/hicolor/scalable/apps/playtime-tray.svg` provides the controller artwork.
 
-Playtime Tray leaves existing files intact and skips registration if it finds an installed desktop entry. This does not enable autostart. If you move a development build, you can remove its generated desktop entry and launch the new build to recreate it.
+On the next tray launch, Playtime Tray updates its previous generated entry for the same executable to use the full icon path. This lets Plasma find the controller even if it started before the icon folder existed. Playtime Tray preserves custom entries and existing artwork, and skips registration when it finds a system installation. If you move a development build, you can remove its generated desktop entry and launch the new build to recreate it.
 
 The default renderer supports transparent, rounded corners. The software fallback uses square corners to avoid black patches on Wayland. To force the fallback, run `ICED_BACKEND=tiny-skia cargo run --locked -- --tray`.
 

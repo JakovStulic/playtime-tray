@@ -30,15 +30,28 @@ fn register(home: &Path, dirs: impl Iterator<Item = PathBuf>, binary: &Path) -> 
         return Ok(());
     }
 
-    let exec = quoted_executable(binary)?;
-    let desktop = format!(
-        "[Desktop Entry]\nType=Application\nName=Playtime Tray\nIcon={APP_ID}\n\
-         Exec={exec} --tray\nStartupWMClass={APP_ID}\nTerminal=false\nNoDisplay=true\n"
-    );
-    // Publish the icon first so it is available when Plasma indexes the entry.
+    // Plasma may already have cached its theme search paths before the
+    // user's icons directory existed. Give the task manager the file itself.
     let icon = home.join(format!("icons/hicolor/scalable/apps/{APP_ID}.svg"));
-    create_missing(&icon, icons::IDLE)?;
-    create_missing(&home.join(entry), &desktop)
+    let icon_path = icon
+        .to_str()
+        .filter(|s| !s.chars().any(char::is_control))
+        .ok_or_else(|| io::Error::other("Unsupported icon path for a desktop entry"))?
+        .replace('\\', r"\\");
+    let exec = quoted_executable(binary)?;
+    let desktop = |icon_key: &str| {
+        format!(
+            "[Desktop Entry]\nType=Application\nName=Playtime Tray\nIcon={icon_key}\n\
+             Exec={exec} --tray\nStartupWMClass={APP_ID}\nTerminal=false\nNoDisplay=true\n"
+        )
+    };
+    // Publish the icon first so it is available when Plasma indexes the entry.
+    install(&icon, icons::IDLE, None)?;
+    install(
+        &home.join(entry),
+        &desktop(&icon_path),
+        Some(&desktop(APP_ID)),
+    )
 }
 
 // Desktop entries unescape strings before parsing the quoted Exec arguments.
@@ -63,16 +76,35 @@ fn quoted_executable(path: &Path) -> io::Result<String> {
     Ok(quoted)
 }
 
-fn create_missing(path: &Path, content: &str) -> io::Result<()> {
-    if path.try_exists()? {
-        return Ok(());
-    }
+fn install(path: &Path, content: &str, upgrade_from: Option<&str>) -> io::Result<()> {
+    // Only migrate an exact copy of our old entry for this executable.
+    // Never replace a symlink, a customized launcher, or existing artwork.
+    let upgrade = match path.symlink_metadata() {
+        Ok(meta) => {
+            let Some(old) = upgrade_from else {
+                return Ok(());
+            };
+            if !meta.is_file()
+                || meta.len() != old.len() as u64
+                || fs::read(path)? != old.as_bytes()
+            {
+                return Ok(());
+            }
+            true
+        }
+        Err(e) if e.kind() == io::ErrorKind::NotFound => false,
+        Err(e) => return Err(e),
+    };
     let dir = path
         .parent()
         .expect("desktop assets have parent directories");
     fs::create_dir_all(dir)?;
     let mut file = tempfile::NamedTempFile::new_in(dir)?;
     file.write_all(content.as_bytes())?;
+    if upgrade {
+        file.persist(path)?;
+        return Ok(());
+    }
     match file.persist_noclobber(path) {
         Ok(_) => Ok(()),
         Err(e) if e.error.kind() == io::ErrorKind::AlreadyExists => Ok(()),
@@ -86,7 +118,9 @@ mod tests {
 
     #[test]
     fn desktop_entry_matches_the_window_and_preserves_existing_files() -> io::Result<()> {
-        let home = tempfile::tempdir()?;
+        let home = tempfile::Builder::new()
+            .prefix("Playtime Tray ")
+            .tempdir()?;
         let binary = Path::new("/Games/My Tools/playtime-tray");
         register(home.path(), std::iter::empty(), binary)?;
         let entry = home.path().join(format!("applications/{APP_ID}.desktop"));
@@ -94,11 +128,8 @@ mod tests {
             .path()
             .join(format!("icons/hicolor/scalable/apps/{APP_ID}.svg"));
         let contents = fs::read_to_string(&entry)?;
-        assert!(
-            contents
-                .lines()
-                .any(|line| line == format!("Icon={APP_ID}"))
-        );
+        let icon_line = format!("Icon={}", icon.display());
+        assert!(contents.lines().any(|line| line == icon_line));
         assert!(
             contents
                 .lines()
@@ -107,6 +138,11 @@ mod tests {
         assert!(contents.contains("NoDisplay=true\n"));
         assert!(contents.contains("Exec=\"/Games/My Tools/playtime-tray\" --tray\n"));
         assert_eq!(fs::read_to_string(&icon)?, icons::IDLE);
+
+        let legacy = contents.replace(&icon_line, "Icon=playtime-tray");
+        fs::write(&entry, &legacy)?;
+        register(home.path(), std::iter::empty(), binary)?;
+        assert_eq!(fs::read_to_string(&entry)?, contents);
 
         fs::write(&entry, "user entry")?;
         fs::write(&icon, "custom icon")?;
@@ -121,9 +157,10 @@ mod tests {
         let tmp = tempfile::tempdir()?;
         let system = tmp.path().join("system");
         let home = tmp.path().join("user");
-        create_missing(
+        install(
             &system.join(format!("applications/{APP_ID}.desktop")),
             "installed",
+            None,
         )?;
         register(
             &home,
