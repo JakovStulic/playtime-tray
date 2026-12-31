@@ -1,0 +1,381 @@
+use super::{Dashboard, Game, Message, Page, progress::duration};
+use iced::widget::{
+    button, column, container, mouse_area, progress_bar, row, scrollable, space, svg, text,
+    text_input, tooltip,
+};
+use iced::{
+    Alignment::Center, Color, Element, Fill, Font, Theme, border, color, font, mouse, window,
+};
+use jiff::tz::TimeZone;
+use std::num::NonZeroU32;
+use std::time::Duration;
+
+pub(super) const TEXT: Color = color!(0xf2f6ff);
+const MUTED: Color = color!(0xafbed4);
+const LINE: Color = color!(0x354159);
+const MINT: Color = color!(0x5ae3bd);
+const SURFACE: Color = color!(0x1a2130);
+const COLORS: [Color; 5] = [
+    MINT,
+    color!(0xa8a0ff),
+    color!(0x81c9ff),
+    color!(0xffc14b),
+    color!(0xff91a1),
+];
+const BOLD: Font = Font {
+    weight: font::Weight::Bold,
+    ..Font::DEFAULT
+};
+const SEMI: Font = Font {
+    weight: font::Weight::Semibold,
+    ..Font::DEFAULT
+};
+
+fn flat(_: &Theme, status: button::Status) -> button::Style {
+    let background = match status {
+        button::Status::Hovered => Some(color!(0x263146).into()),
+        button::Status::Pressed => Some(LINE.into()),
+        _ => None,
+    };
+    button::Style {
+        text_color: MUTED,
+        background,
+        border: border::rounded(7),
+        ..Default::default()
+    }
+}
+
+fn rule() -> Element<'static, Message> {
+    container(space().height(1))
+        .width(Fill)
+        .style(|_| container::background(LINE))
+        .into()
+}
+
+fn bar(fraction: f32, color: Color) -> Element<'static, Message> {
+    progress_bar(0.0..=1.0, fraction)
+        .girth(4)
+        .style(move |_| progress_bar::Style {
+            background: LINE.into(),
+            bar: color.into(),
+            border: border::rounded(2),
+        })
+        .into()
+}
+
+fn tab(label: &'static str, page: Page, active: Page) -> Element<'static, Message> {
+    button(text(label).font(SEMI).size(13).width(Fill).center())
+        .height(33)
+        .padding([8, 6])
+        .width(Fill)
+        .on_press(Message::Show(page))
+        .style(move |theme, status| {
+            if page == active {
+                button::Style {
+                    background: Some(color!(0x2a4149).into()),
+                    text_color: MINT,
+                    ..flat(theme, status)
+                }
+            } else {
+                flat(theme, status)
+            }
+        })
+        .into()
+}
+
+pub(super) fn window(data: &Dashboard, id: window::Id) -> Element<'_, Message> {
+    let icon = svg::Handle::from_memory(data.progress.svg().into_bytes());
+    let title = mouse_area(
+        container(
+            row![
+                svg(icon.clone()).width(24).height(24),
+                text("Playtime Tray").font(SEMI).size(15).color(TEXT),
+            ]
+            .spacing(9)
+            .align_y(Center),
+        )
+        .width(Fill)
+        .center_y(34),
+    )
+    .interaction(mouse::Interaction::Grab)
+    .on_press(Message::Drag);
+    let close = tooltip(
+        button(text("×").size(21).center().width(Fill))
+            .width(34)
+            .padding([1, 0])
+            .style(flat)
+            .on_press(Message::Hide(id)),
+        text("Close to tray").size(13),
+        tooltip::Position::Bottom,
+    )
+    .style(container::rounded_box);
+    let header = column![
+        row![title, close].align_y(Center),
+        row![
+            tab("Today", Page::Today, data.page),
+            tab("Settings", Page::Settings, data.page)
+        ]
+        .spacing(6),
+        rule()
+    ]
+    .spacing(11);
+    let content = match data.page {
+        Page::Today => today(data, icon),
+        Page::Settings => settings(data),
+    };
+    let date = data.date.strftime("%A, %-d %B %Y").to_string();
+    let footer = column![
+        rule(),
+        text(date).size(13).color(MUTED).width(Fill).center()
+    ]
+    .spacing(13);
+    container(
+        column![
+            header,
+            scrollable(content)
+                .height(Fill)
+                .direction(scrollable::Direction::Vertical(
+                    scrollable::Scrollbar::new()
+                        .width(5)
+                        .scroller_width(5)
+                        .spacing(10)
+                )),
+            footer
+        ]
+        .spacing(0),
+    )
+    .padding(iced::Padding {
+        top: 9.0,
+        right: 20.0,
+        bottom: 17.0,
+        left: 20.0,
+    })
+    .width(Fill)
+    .height(Fill)
+    .style(|_| container::Style {
+        background: Some(SURFACE.into()),
+        text_color: Some(TEXT),
+        border: border::rounded(16).width(1).color(LINE),
+        ..Default::default()
+    })
+    .into()
+}
+
+fn today(data: &Dashboard, icon: svg::Handle) -> Element<'_, Message> {
+    let progress = data.progress;
+    let icon_size = if data.narrow { 76 } else { 102 };
+    let summary = row![
+        svg(icon).width(icon_size).height(icon_size),
+        column![
+            text("Played today").size(14).color(MUTED),
+            text(duration(progress.played))
+                .size(if data.narrow { 23 } else { 30 })
+                .font(BOLD),
+            text(progress.balance())
+                .size(15)
+                .font(SEMI)
+                .color(progress.color()),
+        ]
+        .spacing(7)
+        .width(Fill),
+    ]
+    .spacing(21)
+    .align_y(Center);
+    let limit = progress
+        .limit
+        .map(|m| {
+            format!(
+                "Limit · {}",
+                duration(Duration::from_secs(u64::from(m) * 60))
+            )
+        })
+        .unwrap_or_default();
+    let heading = row![
+        text("Games today").size(16).font(SEMI),
+        space::horizontal(),
+        text(limit).size(13).color(MUTED)
+    ]
+    .align_y(Center);
+    let mut content = column![space().height(24), summary, space().height(21)];
+    content = content
+        .push(if progress.limit.is_some() {
+            bar(progress.fraction() as f32, progress.color())
+        } else {
+            rule()
+        })
+        .push(space().height(20))
+        .push(heading)
+        .push(space().height(11));
+    if data.paused {
+        content = content
+            .push(
+                text("Tracking paused. Steam processes could not be read. Retrying…")
+                    .size(13)
+                    .color(color!(0xffc14b)),
+            )
+            .push(space().height(10));
+    }
+    let sum: Duration = data.games.iter().map(|g| g.time).sum();
+    if data.games.is_empty() && !data.paused {
+        content = content.push(
+            container(text("No games played today.").size(14).color(MUTED))
+                .center_x(Fill)
+                .center_y(86),
+        );
+    }
+    for (index, game) in data.games.iter().enumerate() {
+        let share = if sum.is_zero() {
+            0.0
+        } else {
+            game.time.div_duration_f32(sum)
+        };
+        content = content.push(game_row(data, game, share, COLORS[index % COLORS.len()]));
+    }
+    if sum > progress.played {
+        content = content.push(
+            text("Overlapping games count once toward your daily total.")
+                .size(13)
+                .color(MUTED),
+        );
+    }
+    content.push(space().height(14)).width(Fill).into()
+}
+
+fn game_row<'a>(
+    data: &'a Dashboard,
+    game: &'a Game,
+    share: f32,
+    accent: Color,
+) -> Element<'a, Message> {
+    let details = data.expanded.as_ref().filter(|(id, _)| *id == game.id);
+    let marker = container(space().width(9).height(9)).style(move |_| container::Style {
+        background: Some(accent.into()),
+        border: border::rounded(3),
+        ..Default::default()
+    });
+    let mut label = row![
+        text(&game.name)
+            .color(TEXT)
+            .size(14)
+            .shaping(text::Shaping::Advanced)
+            .width(Fill),
+    ]
+    .spacing(8)
+    .align_y(Center);
+    if game.running {
+        label = label.push(text("Playing").font(SEMI).size(12).color(MINT));
+    }
+    label = label
+        .push(text(duration(game.time)).size(14).color(TEXT))
+        .push(
+            text(if details.is_some() { "−" } else { "+" })
+                .size(14)
+                .color(MUTED),
+        );
+    let entry = row![
+        container(marker).padding(iced::Padding::from(0).top(5)),
+        column![label, bar(share, accent)].spacing(6).width(Fill)
+    ]
+    .spacing(9);
+    let mut group = column![
+        button(entry)
+            .width(Fill)
+            .padding([9, 2])
+            .style(flat)
+            .on_press(Message::Expand(game.id))
+    ];
+    if let Some((_, sessions)) = details {
+        let zone = TimeZone::system();
+        let clock = |ts: jiff::Timestamp| {
+            ts.to_zoned_datetime(zone.clone())
+                .strftime("%H:%M:%S")
+                .to_string()
+        };
+        for session in sessions {
+            let when = format!(
+                "{}  –  {}",
+                clock(session.start),
+                session.end.map(clock).unwrap_or_else(|| "Now".into())
+            );
+            group = group.push(container(text(when).color(MUTED).size(13)).padding([4, 20]));
+        }
+        group = group.push(space().height(8));
+    }
+    group.into()
+}
+
+fn settings(data: &Dashboard) -> Element<'_, Message> {
+    let valid = data.input.trim().parse::<NonZeroU32>().ok();
+    let input = text_input("Minutes", &data.input)
+        .size(15)
+        .padding(10)
+        .width(125)
+        .style(|_, status| text_input::Style {
+            background: color!(0x121c2c).into(),
+            border: border::rounded(7).width(1).color(match status {
+                text_input::Status::Focused { .. } => MINT,
+                text_input::Status::Hovered => MUTED,
+                _ => LINE,
+            }),
+            value: TEXT,
+            placeholder: MUTED,
+            icon: MUTED,
+            selection: color!(0x28645b),
+        })
+        .on_input(Message::Input)
+        .on_submit_maybe(valid.map(|_| Message::Save));
+    let save = button(text("Save limit").size(14).font(SEMI).width(Fill).center())
+        .style(|_, status| button::Style {
+            text_color: SURFACE,
+            background: Some(
+                match status {
+                    button::Status::Disabled => MUTED,
+                    button::Status::Hovered => color!(0x89f3cf),
+                    _ => MINT,
+                }
+                .into(),
+            ),
+            border: border::rounded(7),
+            ..Default::default()
+        })
+        .padding(10)
+        .width(Fill)
+        .on_press_maybe(valid.map(|_| Message::Save));
+    let note = if valid.is_none() && !data.input.is_empty() {
+        text("Enter a positive whole number of minutes.").color(color!(0xffc14b))
+    } else {
+        text("Applies to today and future days. Earlier totals and limits stay unchanged.")
+            .color(MUTED)
+    };
+    let ring = if valid.is_some_and(|n| n.get() > 20) {
+        "The ring turns amber with 20 minutes left and red at the limit."
+    } else {
+        "The ring turns red at the limit."
+    };
+    column![
+        space().height(10),
+        text("Daily limit").font(SEMI).size(18),
+        row![input, text("minutes").size(14).color(MUTED)]
+            .spacing(12)
+            .align_y(Center),
+        note.size(13),
+        save,
+        text(ring).color(MUTED).size(13),
+        rule(),
+        row![
+            text("Closing the window keeps tracking active.")
+                .size(13)
+                .color(MUTED)
+                .width(Fill),
+            button(text("Quit").size(14))
+                .padding([8, 14])
+                .style(flat)
+                .on_press(Message::Quit)
+        ]
+        .spacing(16)
+        .align_y(Center),
+    ]
+    .spacing(15)
+    .width(Fill)
+    .into()
+}

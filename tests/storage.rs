@@ -308,3 +308,24 @@ fn missing_manifest_preserves_the_saved_name_on_later_launches() {
     assert_eq!(names.name(A), "Demo Δ");
     assert_eq!(day.games[&A], seconds(15));
 }
+
+#[test]
+fn live_limit_change_checkpoints_without_restarting_the_game() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mut r = open(tmp.path());
+    let mut names = GameNames::default();
+    let today = start().date();
+    scan(&mut r, at(0), &[A]);
+    r.set_limit(at(25), NonZeroU32::new(90).unwrap(), &mut names)
+        .unwrap();
+    assert_eq!(saved(tmp.path(), today).total, seconds(25));
+    assert_eq!(r.day(today).unwrap().limit_minutes, Some(90));
+    assert!(r.active().contains(&A));
+    assert_eq!(r.sessions(today, A).unwrap()[0].end, None);
+    assert_eq!(scan(&mut r, at(36), &[]), [Change::Stopped(A, seconds(36))]);
+    scan(&mut r, at(40), &[A]);
+    let sessions = r.sessions(today, A).unwrap();
+    assert_eq!(sessions.len(), 2);
+    assert_eq!(sessions[0].start, at(40).local.timestamp());
+    assert_eq!(sessions[1].end, Some(at(36).local.timestamp()));
+}

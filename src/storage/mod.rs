@@ -110,6 +110,13 @@ pub fn saved_day(dir: &Path, date: Date, names: &mut GameNames) -> Result<Day> {
     read_day(&tx, date, names)
 }
 
+/// One observed stretch of play. A missing end means the game is running.
+#[derive(Clone, Debug)]
+pub struct Session {
+    pub start: Timestamp,
+    pub end: Option<Timestamp>,
+}
+
 pub struct Recorder {
     db: Connection,
     _lock: File,
@@ -144,14 +151,7 @@ impl Recorder {
         close_all(&tx)?;
         ensure_day(&tx, date)?;
         if let Some(minutes) = limit {
-            tx.execute(
-                "UPDATE settings SET limit_minutes = ?1 WHERE id = 1",
-                [minutes.get()],
-            )?;
-            tx.execute(
-                "UPDATE days SET limit_minutes = ?1 WHERE local_day = ?2",
-                params![minutes.get(), date.to_string()],
-            )?;
+            save_limit(&tx, date, minutes)?;
         }
         let mut tracker = Tracker::default();
         tracker.restore_day(date, read_day(&tx, date, names)?);
@@ -168,6 +168,48 @@ impl Recorder {
 
     pub fn day(&self, date: Date) -> Option<&Day> {
         self.tracker.day(date)
+    }
+
+    pub fn active(&self) -> &BTreeSet<AppId> {
+        &self.recording
+    }
+
+    pub fn sessions(&self, date: Date, id: AppId) -> Result<Vec<Session>> {
+        let mut stmt = self.db.prepare(
+            "SELECT start_utc_ms, end_utc_ms FROM segments
+             WHERE local_day = ?1 AND app_id = ?2 ORDER BY id DESC",
+        )?;
+        let mut rows = stmt.query(params![date.to_string(), id.get()])?;
+        let mut sessions = Vec::new();
+        while let Some(row) = rows.next()? {
+            sessions.push(Session {
+                start: Timestamp::from_millisecond(row.get(0)?)?,
+                end: row
+                    .get::<_, Option<i64>>(1)?
+                    .map(Timestamp::from_millisecond)
+                    .transpose()?,
+            });
+        }
+        Ok(sessions)
+    }
+
+    /// Checkpoint before editing today's target. Earlier snapshots are immutable.
+    pub fn set_limit(
+        &mut self,
+        now: Sample,
+        minutes: NonZeroU32,
+        names: &mut GameNames,
+    ) -> Result<()> {
+        let date = now.local.date();
+        let at = now.local.timestamp();
+        let split = !self.recording.is_empty() && self.advance(now)?;
+        self.checkpoint(date, at, &self.recording.clone(), split, names)?;
+        let tx = self.db.transaction()?;
+        save_limit(&tx, date, minutes)?;
+        tx.commit()?;
+        self.tracker
+            .restore_day(date, read_day(&self.db, date, names)?);
+        Ok(())
     }
 
     pub fn is_playing(&self) -> bool {
@@ -305,6 +347,18 @@ impl Recorder {
         }
         Ok(())
     }
+}
+
+fn save_limit(db: &Connection, date: Date, minutes: NonZeroU32) -> rusqlite::Result<()> {
+    db.execute(
+        "UPDATE settings SET limit_minutes = ?1 WHERE id = 1",
+        [minutes.get()],
+    )?;
+    db.execute(
+        "UPDATE days SET limit_minutes = ?1 WHERE local_day = ?2",
+        params![minutes.get(), date.to_string()],
+    )?;
+    Ok(())
 }
 
 fn close_all(db: &Connection) -> rusqlite::Result<()> {

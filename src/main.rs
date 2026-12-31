@@ -1,3 +1,4 @@
+mod desktop;
 mod linux;
 mod sleep;
 
@@ -10,8 +11,9 @@ use std::num::NonZeroU32;
 use std::process::ExitCode;
 use std::time::Duration;
 
-const HELP: &str = "Usage: playtime-tray [--limit MINUTES | --today | --once]
+const HELP: &str = "Usage: playtime-tray [--tray | --limit MINUTES | --today | --once]
   No arguments     Track Steam playtime until Ctrl+C
+  --tray           Open the Plasma tray and Today window
   --limit MINUTES  Set the daily target for today and future days, then track
   --today          Show today's last saved totals
   --once           List running games without accessing history";
@@ -20,6 +22,7 @@ fn main() -> ExitCode {
     let args: Vec<_> = std::env::args_os().skip(1).collect();
     let result = match args.as_slice() {
         [] => watch(None),
+        [arg] if arg == "--tray" => desktop::run(),
         [flag, value] if flag == "--limit" => {
             let Some(limit) = value.to_str().and_then(|v| v.parse::<NonZeroU32>().ok()) else {
                 eprintln!("The daily target must be a positive whole number of minutes.");
