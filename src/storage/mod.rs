@@ -1,6 +1,9 @@
 //! Local SQLite history. A single writer checkpoints all open games and the
 //! non-overlapping daily total together. Readers see only committed totals.
 
+mod reminders;
+pub use reminders::{Alert, Reminders};
+
 use crate::steam::{AppId, GameNames};
 use crate::tracking::{Change, Day, Interval, Sample, Tracker};
 use jiff::{Timestamp, civil::Date};
@@ -47,13 +50,34 @@ fn lock_directory(dir: &Path) -> Result<File> {
 fn check_schema(db: &Connection, create: bool) -> Result<()> {
     let version: i64 = db.query_row("PRAGMA user_version", [], |row| row.get(0))?;
     match version {
-        1 => Ok(()),
+        2 => return Ok(()),
+        1 if !create => return Ok(()),
+        1 => {}
         0 if create && !db.prepare("SELECT 1 FROM sqlite_schema")?.exists([])? => {
             db.execute_batch(include_str!("schema.sql"))?;
-            Ok(())
         }
-        _ => Err(format!("Unsupported playtime database version {version}").into()),
+        _ => return Err(format!("Unsupported playtime database version {version}").into()),
     }
+    db.execute_batch(include_str!("reminders.sql"))?;
+    Ok(())
+}
+
+fn backup_v1(db: &Connection, dir: &Path) -> Result<()> {
+    let version: i64 = db.query_row("PRAGMA user_version", [], |row| row.get(0))?;
+    if version == 1 {
+        // VACUUM INTO needs to run outside the migration transaction. The
+        // watcher lock is already held, so no other recorder can write.
+        let backup = tempfile::Builder::new()
+            .prefix("playtime-v1-")
+            .suffix(".sqlite3")
+            .tempfile_in(dir)?;
+        db.execute(
+            "VACUUM INTO ?1",
+            [backup.path().to_str().ok_or("Invalid backup path")?],
+        )?;
+        backup.keep()?;
+    }
+    Ok(())
 }
 
 fn ensure_day(db: &Connection, date: Date) -> rusqlite::Result<()> {
@@ -122,6 +146,7 @@ pub struct Session {
 
 pub struct Recorder {
     db: Connection,
+    reminders: Reminders,
     _lock: File,
     tracker: Tracker,
     date: Date,
@@ -147,20 +172,24 @@ impl Recorder {
             .open(&path)?;
         let mut db = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_WRITE)?;
         db.pragma_update(None, "foreign_keys", true)?;
+        backup_v1(&db, dir)?;
         let tx = db.transaction()?;
         check_schema(&tx, true)?;
         // The lock proves any remaining open rows belong to an interrupted run.
         // Never reconstruct elapsed time from the gap between processes.
         close_all(&tx)?;
         ensure_day(&tx, date)?;
+        let mut reminders = Reminders::read(&tx)?;
         if let Some(minutes) = limit {
-            save_limit(&tx, date, minutes)?;
+            reminders = reminders.for_limit(minutes);
+            save_preferences(&tx, date, minutes, reminders)?;
         }
         let mut tracker = Tracker::default();
         tracker.restore_day(date, read_day(&tx, date, names)?);
         tx.commit()?;
         Ok(Self {
             db,
+            reminders,
             _lock: lock,
             tracker,
             date,
@@ -203,13 +232,27 @@ impl Recorder {
         minutes: NonZeroU32,
         names: &mut GameNames,
     ) -> Result<()> {
+        self.set_preferences(now, minutes, self.reminders.for_limit(minutes), names)
+    }
+
+    pub fn set_preferences(
+        &mut self,
+        now: Sample,
+        minutes: NonZeroU32,
+        reminders: Reminders,
+        names: &mut GameNames,
+    ) -> Result<()> {
+        if reminders.warning_minutes >= minutes.get() {
+            return Err("Advance warning must be shorter than the daily limit".into());
+        }
         let date = now.local.date();
         let at = now.local.timestamp();
         let split = !self.recording.is_empty() && self.advance(now)?;
         self.checkpoint(date, at, &self.recording.clone(), split, names)?;
         let tx = self.db.transaction()?;
-        save_limit(&tx, date, minutes)?;
+        save_preferences(&tx, date, minutes, reminders)?;
         tx.commit()?;
+        self.reminders = reminders;
         self.tracker
             .restore_day(date, read_day(&self.db, date, names)?);
         Ok(())
@@ -352,10 +395,15 @@ impl Recorder {
     }
 }
 
-fn save_limit(db: &Connection, date: Date, minutes: NonZeroU32) -> rusqlite::Result<()> {
+fn save_preferences(
+    db: &Connection,
+    date: Date,
+    minutes: NonZeroU32,
+    reminders: Reminders,
+) -> rusqlite::Result<()> {
     db.execute(
-        "UPDATE settings SET limit_minutes = ?1 WHERE id = 1",
-        [minutes.get()],
+        "UPDATE settings SET limit_minutes=?1, warning_minutes=?2, notify_limit=?3, sound=?4 WHERE id=1",
+        params![minutes.get(), reminders.warning_minutes, reminders.at_limit, reminders.sound],
     )?;
     db.execute(
         "UPDATE days SET limit_minutes = ?1 WHERE local_day = ?2",

@@ -1,15 +1,14 @@
-use super::{Dashboard, Game, Message, Page, progress::duration};
+use super::{Dashboard, Game, Message, Page, progress::duration, settings::Delivery};
 use iced::advanced::{Layout, Renderer as _, Widget, layout, renderer, widget::Tree};
 use iced::widget::{
     button, column, container, mouse_area, progress_bar, row, scrollable, space, stack, svg, text,
-    text_input, tooltip,
+    text_input, toggler, tooltip,
 };
 use iced::{
     Alignment::Center, Color, Element, Fill, Font, Length, Rectangle, Renderer, Size, Theme,
     border, color, font, mouse, window,
 };
 use jiff::tz::TimeZone;
-use std::num::NonZeroU32;
 use std::time::Duration;
 
 pub(super) const TEXT: Color = color!(0xf2f6ff);
@@ -342,12 +341,15 @@ fn game_row<'a>(
     group.into()
 }
 
-fn settings(data: &Dashboard) -> Element<'_, Message> {
-    let valid = data.input.trim().parse::<NonZeroU32>().ok();
-    let input = text_input("Minutes", &data.input)
+fn minutes_input<'a>(
+    value: &'a str,
+    on_input: fn(String) -> Message,
+    valid: bool,
+) -> Element<'a, Message> {
+    text_input("Min", value)
         .size(15)
-        .padding(10)
-        .width(125)
+        .padding([8, 10])
+        .width(76)
         .style(|_, status| text_input::Style {
             background: color!(0x121c2c).into(),
             border: border::rounded(7).width(1).color(match status {
@@ -360,48 +362,147 @@ fn settings(data: &Dashboard) -> Element<'_, Message> {
             icon: MUTED,
             selection: color!(0x28645b),
         })
-        .on_input(Message::Input)
-        .on_submit_maybe(valid.map(|_| Message::Save));
-    let save = button(text("Save limit").size(14).font(SEMI).width(Fill).center())
-        .style(|_, status| button::Style {
-            text_color: SURFACE,
-            background: Some(
-                match status {
-                    button::Status::Disabled => MUTED,
-                    button::Status::Hovered => color!(0x89f3cf),
-                    _ => MINT,
-                }
-                .into(),
-            ),
-            border: border::rounded(7),
-            ..Default::default()
+        .on_input(on_input)
+        .on_submit_maybe(valid.then_some(Message::Save))
+        .into()
+}
+
+fn switch(on: bool, toggle: fn(bool) -> Message) -> Element<'static, Message> {
+    toggler(on)
+        .size(21)
+        .on_toggle(toggle)
+        .style(move |theme, status| {
+            let hovered = matches!(status, toggler::Status::Hovered { .. });
+            let background = match (on, hovered) {
+                (true, true) => color!(0x89f3cf),
+                (true, false) => MINT,
+                (false, true) => color!(0x536278),
+                (false, false) => LINE,
+            };
+            toggler::Style {
+                background: background.into(),
+                foreground: if on { SURFACE } else { TEXT }.into(),
+                ..toggler::default(theme, status)
+            }
         })
-        .padding(10)
-        .width(Fill)
-        .on_press_maybe(valid.map(|_| Message::Save));
-    let note = if valid.is_none() && !data.input.is_empty() {
-        text("Enter a positive whole number of minutes.").color(color!(0xffc14b))
-    } else {
-        text("Applies to today and future days. Earlier totals and limits stay unchanged.")
-            .color(MUTED)
+        .into()
+}
+
+fn settings(data: &Dashboard) -> Element<'_, Message> {
+    let form = &data.form;
+    let parsed = form.parse();
+    let valid = parsed.is_ok();
+    let label = |s: &'static str| text(s).size(14).width(Fill);
+    let minutes = || text("min").size(14).color(MUTED);
+    let limit = row![
+        text("Daily limit").font(SEMI).size(17).width(Fill),
+        minutes_input(&form.limit, Message::Input, valid),
+        minutes()
+    ]
+    .spacing(10)
+    .align_y(Center);
+    let mut warning = row![label("Advance warning")]
+        .spacing(10)
+        .align_y(Center)
+        .height(36);
+    if form.warn {
+        warning = warning
+            .push(minutes_input(&form.lead, Message::Lead, valid))
+            .push(minutes());
+    }
+    let warning = warning.push(switch(form.warn, Message::Warn));
+    let at_limit = row![
+        label("Notify at the limit"),
+        switch(form.at_limit, Message::AtLimit)
+    ]
+    .align_y(Center);
+    let sound = row![
+        label("Notification sound"),
+        switch(form.sound, Message::Sound)
+    ]
+    .align_y(Center);
+    let status = match data.delivery {
+        Delivery::Idle => None,
+        Delivery::Failed => Some(
+            text("Couldn’t send a notification. Check your desktop settings.")
+                .color(color!(0xffc14b)),
+        ),
+        Delivery::Testing => Some(text("Sending a test notification…").color(MUTED)),
+        Delivery::Sent => Some(text("Test sent to the desktop.").color(MINT)),
     };
-    let ring = if valid.is_some_and(|n| n.get() > 20) {
-        "The ring turns amber with 20 minutes left and red at the limit."
-    } else {
-        "The ring turns red at the limit."
+    let note = match parsed {
+        Err(error) if !form.limit.is_empty() => text(error).color(color!(0xffc14b)),
+        Err(_) => text("Enter a daily limit in minutes to get started.").color(MUTED),
+        Ok((limit, prefs)) => {
+            let time = |m: u32| duration(Duration::from_secs(u64::from(m) * 60));
+            let message = match (form.warn, form.at_limit) {
+                (true, true) => format!(
+                    "Warning at {} · Limit at {}",
+                    time(limit.get() - prefs.warning_minutes),
+                    time(limit.get())
+                ),
+                (true, false) => format!(
+                    "Warning at {} of play",
+                    time(limit.get() - prefs.warning_minutes)
+                ),
+                (false, true) => format!("Limit alert at {} of play", time(limit.get())),
+                (false, false) => "Daily notifications are off.".into(),
+            };
+            text(message).color(MUTED)
+        }
     };
+    let test = button(
+        text("Test notification")
+            .size(14)
+            .font(SEMI)
+            .width(Fill)
+            .center(),
+    )
+    .style(|theme, status| button::Style {
+        border: border::rounded(7).width(1).color(LINE),
+        ..flat(theme, status)
+    })
+    .width(Fill)
+    .padding(10)
+    .on_press_maybe((data.delivery != Delivery::Testing).then_some(Message::TestNotification));
+    let save = button(
+        text("Save settings")
+            .size(14)
+            .font(SEMI)
+            .width(Fill)
+            .center(),
+    )
+    .style(|_, status| button::Style {
+        text_color: SURFACE,
+        background: Some(
+            match status {
+                button::Status::Disabled => MUTED,
+                button::Status::Hovered => color!(0x89f3cf),
+                _ => MINT,
+            }
+            .into(),
+        ),
+        border: border::rounded(7),
+        ..Default::default()
+    })
+    .padding(10)
+    .width(Fill)
+    .on_press_maybe(valid.then_some(Message::Save));
     column![
-        space().height(10),
-        text("Daily limit").font(SEMI).size(18),
-        row![input, text("minutes").size(14).color(MUTED)]
-            .spacing(12)
-            .align_y(Center),
+        space().height(4),
+        limit,
+        rule(),
+        warning,
+        at_limit,
+        sound,
         note.size(13),
-        save,
-        text(ring).color(MUTED).size(13),
+        row![test, save].spacing(10),
+    ]
+    .extend(status.map(|s| s.size(13).into()))
+    .extend([
         rule(),
         row![
-            text("Closing the window keeps tracking active.")
+            text("Applies to today and future days.")
                 .size(13)
                 .color(MUTED)
                 .width(Fill),
@@ -411,9 +512,11 @@ fn settings(data: &Dashboard) -> Element<'_, Message> {
                 .on_press(Message::Quit)
         ]
         .spacing(16)
-        .align_y(Center),
-    ]
-    .spacing(15)
+        .align_y(Center)
+        .into(),
+        space().height(1).into(),
+    ])
+    .spacing(13)
     .width(Fill)
     .into()
 }

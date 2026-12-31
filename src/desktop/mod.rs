@@ -1,6 +1,8 @@
 //! An Iced daemon owns the recorder. Closing the window only releases its UI.
+mod notifications;
 mod progress;
 mod registration;
+mod settings;
 mod tray;
 mod view;
 
@@ -9,14 +11,15 @@ use iced::futures::channel::mpsc::{self, UnboundedSender};
 use iced::{Element, Point, Size, Subscription, Task, Theme, keyboard, window};
 use jiff::civil::Date;
 use ksni::blocking::TrayMethods;
+use notifications::Notice;
 use playtime_tray::steam::{AppId, GameNames, running_apps};
 use playtime_tray::storage::{Recorder, Session, data_directory};
 use playtime_tray::tracking::Sample;
 use progress::Progress;
+use settings::{Delivery, Form};
 use std::cell::RefCell;
 use std::collections::BTreeSet;
 use std::error::Error;
-use std::num::NonZeroU32;
 use std::sync::mpsc as sync;
 use std::time::Duration;
 use tray::{Panel, PanelControl};
@@ -40,6 +43,12 @@ enum Message {
     Screen(window::Id, Option<Size>),
     Expand(AppId),
     Input(String),
+    Lead(String),
+    Warn(bool),
+    AtLimit(bool),
+    Sound(bool),
+    TestNotification,
+    Delivered(Notice, std::result::Result<(), String>),
     Save,
     Quit,
 }
@@ -59,7 +68,8 @@ struct Dashboard {
     narrow: bool,
     expanded: Option<(AppId, Vec<Session>)>,
     page: Page,
-    input: String,
+    form: Form,
+    delivery: Delivery,
 }
 
 impl Dashboard {
@@ -76,7 +86,8 @@ impl Dashboard {
             } else {
                 Page::Settings
             },
-            input: progress.limit.map(|m| m.to_string()).unwrap_or_default(),
+            form: Form::new(progress.limit, progress.reminders),
+            delivery: Delivery::Idle,
         }
     }
 
@@ -89,6 +100,7 @@ impl Dashboard {
         self.progress = Progress {
             played: day.total,
             limit: day.limit_minutes,
+            reminders: recorder.reminders(),
         };
         let mut ids = recorder.active().clone();
         ids.extend(day.games.keys());
@@ -136,6 +148,7 @@ pub fn run() -> Result<()> {
         Progress {
             played: day.total,
             limit: day.limit_minutes,
+            reminders: recorder.reminders(),
         },
     );
     data.refresh(date, &recorder, &mut names)?;
@@ -264,10 +277,13 @@ impl Desktop {
                 let today = now.local.date();
                 let paused = scan.is_none();
                 let mut refresh = paused != self.data.paused || today != self.data.date;
+                let mut alert = None;
                 self.data.paused = paused;
                 if let Some(active) = scan {
                     refresh |= &active != self.recorder.active();
-                    self.recorder.observe(now, &active, &mut self.names)?;
+                    alert = self
+                        .recorder
+                        .observe_with_alerts(now, &active, &mut self.names)?;
                     let day = self.recorder.day(today).ok_or("Missing current day")?;
                     let played = day.total;
                     let previous = self.data.progress.played;
@@ -291,6 +307,9 @@ impl Desktop {
                 }
                 let seconds = if self.recorder.is_playing() { 1 } else { 3 };
                 self.next.send(Duration::from_secs(seconds))?;
+                if let Some(alert) = alert {
+                    return Ok(Notice::Daily(alert).deliver(self.recorder.reminders().sound));
+                }
             }
             Message::Suspend => {
                 let now = sample()?;
@@ -302,13 +321,13 @@ impl Desktop {
                 self.refresh(date)?;
             }
             Message::Show(page) => {
+                if page == Page::Settings && (self.data.page != page || self.window.is_none()) {
+                    self.data.form = Form::new(self.data.progress.limit, self.recorder.reminders());
+                    if self.data.delivery == Delivery::Sent {
+                        self.data.delivery = Delivery::Idle;
+                    }
+                }
                 self.data.page = page;
-                self.data.input = self
-                    .data
-                    .progress
-                    .limit
-                    .map(|n| n.to_string())
-                    .unwrap_or_default();
                 self.data
                     .refresh(self.data.date, &self.recorder, &mut self.names)?;
                 return Ok(present(&mut self.window));
@@ -341,12 +360,33 @@ impl Desktop {
                     Some((id, self.recorder.sessions(self.data.date, id)?))
                 };
             }
-            Message::Input(value) => self.data.input = value,
+            Message::Input(value) => self.data.form.limit = value,
+            Message::Lead(value) => self.data.form.lead = value,
+            Message::Warn(value) => self.data.form.warn = value,
+            Message::AtLimit(value) => self.data.form.at_limit = value,
+            Message::Sound(value) => self.data.form.sound = value,
+            Message::TestNotification if self.data.delivery != Delivery::Testing => {
+                self.data.delivery = Delivery::Testing;
+                return Ok(Notice::Test.deliver(self.data.form.sound));
+            }
+            Message::Delivered(notice, result) => {
+                if let Err(error) = &result {
+                    eprintln!("Desktop notification failed ({error}). Tracking continues.");
+                }
+                if notice == Notice::Test || self.data.delivery != Delivery::Testing {
+                    self.data.delivery = match (notice, result) {
+                        (_, Err(_)) => Delivery::Failed,
+                        (Notice::Test, Ok(())) => Delivery::Sent,
+                        _ => Delivery::Idle,
+                    };
+                }
+            }
             Message::Save => {
-                if let Ok(limit) = self.data.input.trim().parse::<NonZeroU32>() {
+                if let Ok((limit, reminders)) = self.data.form.parse() {
                     let now = sample()?;
                     let date = now.local.date();
-                    self.recorder.set_limit(now, limit, &mut self.names)?;
+                    self.recorder
+                        .set_preferences(now, limit, reminders, &mut self.names)?;
                     self.data.page = Page::Today;
                     self.refresh(date)?;
                 }

@@ -1,5 +1,6 @@
 use iced::Color;
 use playtime_tray::icons;
+use playtime_tray::storage::Reminders;
 use resvg::{tiny_skia, usvg};
 use std::time::Duration;
 
@@ -7,6 +8,7 @@ use std::time::Duration;
 pub(super) struct Progress {
     pub played: Duration,
     pub limit: Option<u32>,
+    pub reminders: Reminders,
 }
 
 pub(super) fn duration(elapsed: Duration) -> String {
@@ -37,10 +39,10 @@ impl Progress {
     }
 
     fn rgb(self) -> (u8, u8, u8) {
-        const LEAD: Duration = Duration::from_secs(20 * 60);
+        let lead = Duration::from_secs(u64::from(self.reminders.warning_minutes) * 60);
         match self.target() {
             Some(target) if self.played >= target => (255, 101, 111),
-            Some(target) if target > LEAD && target - self.played <= LEAD => (255, 193, 75),
+            Some(target) if target > lead && target - self.played <= lead => (255, 193, 75),
             _ => (68, 227, 173),
         }
     }
@@ -118,6 +120,7 @@ mod tests {
         Progress {
             played: Duration::from_secs(minutes * 60),
             limit: Some(120),
+            reminders: Reminders::default(),
         }
     }
 
@@ -127,6 +130,14 @@ mod tests {
         assert!(at(30).svg().contains("A10 10 0 0 1 22.0000000 12.0000000"));
         assert!(at(99).svg().contains("#44e3ad"));
         assert!(at(100).svg().contains("#ffc14b"));
+        let mut adjusted = at(100);
+        adjusted.reminders.warning_minutes = 10;
+        assert!(adjusted.svg().contains("#44e3ad"));
+        assert_eq!(adjusted.fraction(), at(100).fraction());
+        adjusted.played = at(110).played;
+        assert!(adjusted.svg().contains("#ffc14b"));
+        adjusted.reminders.warning_minutes = 0;
+        assert!(adjusted.svg().contains("#44e3ad"));
         assert_eq!(at(100).fraction() * 360.0, 300.0);
         assert_eq!(at(120).svg(), icons::LIMIT_REACHED);
         assert_eq!(at(128).svg(), icons::LIMIT_REACHED);

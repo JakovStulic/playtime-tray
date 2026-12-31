@@ -13,6 +13,7 @@ fn data() -> Dashboard {
         Progress {
             played: Duration::from_secs(74 * 60),
             limit: Some(120),
+            reminders: Default::default(),
         },
     );
     data.games = [
@@ -84,7 +85,16 @@ fn render_compact_views_and_click_controls() {
     .expect("requested preview renderer is unavailable");
     let rounded = matches!(renderer, Renderer::Primary(_));
     for name in [
-        "today", "expanded", "settings", "short", "empty", "paused", "over", "small",
+        "today",
+        "expanded",
+        "settings",
+        "invalid",
+        "small-settings",
+        "short",
+        "empty",
+        "paused",
+        "over",
+        "small",
     ] {
         match name {
             "expanded" => {
@@ -97,6 +107,12 @@ fn render_compact_views_and_click_controls() {
                 data.expanded = Some((data.games[0].id, vec![Session { start, end: None }]));
             }
             "settings" => data.page = Page::Settings,
+            "invalid" => data.form.limit = "3".into(),
+            "small-settings" => {
+                data.form.lead = "1".into();
+                data.form.sound = true;
+                data.delivery = Delivery::Sent;
+            }
             "short" => {
                 data.page = Page::Today;
                 data.expanded = None;
@@ -117,7 +133,7 @@ fn render_compact_views_and_click_controls() {
             }
             _ => {}
         }
-        let bounds = if name == "small" {
+        let bounds = if name.starts_with("small") {
             Size::new(322.0, 378.0)
         } else {
             SIZE
@@ -179,9 +195,19 @@ fn render_compact_views_and_click_controls() {
             .save_png(std::path::Path::new(&dir).join(format!("{name}.png")))
             .unwrap();
         }
-        if name == "today" {
+        if matches!(name, "today" | "settings") {
+            let clicks: &[(f32, f32)] = match name {
+                "today" => &[(80., 315.), (305., 65.), (375., 27.)],
+                _ => &[
+                    (370., 197.),
+                    (370., 238.),
+                    (370., 272.),
+                    (80., 344.),
+                    (315., 344.),
+                ],
+            };
             let mut messages = vec![];
-            for (x, y) in [(80.0, 315.0), (305.0, 65.0), (375.0, 27.0)] {
+            for &(x, y) in clicks {
                 let events = [
                     iced::Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)),
                     iced::Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)),
@@ -196,12 +222,24 @@ fn render_compact_views_and_click_controls() {
             }
             assert!(
                 matches!(
-                    messages.as_slice(),
-                    [
-                        Message::Expand(_),
-                        Message::Show(Page::Settings),
-                        Message::Hide(_)
-                    ]
+                    (name, messages.as_slice()),
+                    (
+                        "today",
+                        [
+                            Message::Expand(_),
+                            Message::Show(Page::Settings),
+                            Message::Hide(_)
+                        ]
+                    ) | (
+                        "settings",
+                        [
+                            Message::Warn(false),
+                            Message::AtLimit(false),
+                            Message::Sound(true),
+                            Message::TestNotification,
+                            Message::Save
+                        ]
+                    )
                 ),
                 "{messages:?}"
             );
@@ -237,17 +275,61 @@ fn desktop() -> Result<(tempfile::TempDir, Desktop, sync::Receiver<Duration>)> {
 }
 
 impl Desktop {
-    fn send_at(&mut self, seconds: u64, message: Message) -> Result<()> {
+    // Count scheduled tasks without running them on the real desktop.
+    fn send_at(&mut self, seconds: u64, message: Message) -> Result<usize> {
         let start = self.data.date.at(12, 0, 0, 0).in_tz("Europe/Zagreb")?;
         let monotonic = Duration::from_secs(seconds);
-        let _ = self.handle(message, || {
+        let task = self.handle(message, || {
             Ok(Sample {
                 monotonic,
                 local: start + monotonic,
             })
         })?;
-        Ok(())
+        Ok(task.units())
     }
+}
+
+#[test]
+fn settings_validate_and_schedule_reminders_even_with_the_window_closed() -> Result<()> {
+    let (_dir, mut app, _delays) = desktop()?;
+    let running = Message::Scanned(Some(BTreeSet::from([AppId::new(440).unwrap()])));
+    app.send_at(0, Message::Show(Page::Settings))?;
+    app.send_at(0, Message::Input("3".into()))?;
+    app.send_at(0, Message::Lead("3".into()))?;
+    app.send_at(0, Message::Save)?;
+    assert_eq!(app.data.page, Page::Settings);
+    assert_eq!(app.data.progress.limit, None);
+    app.send_at(0, Message::Lead("1".into()))?;
+    app.send_at(0, Message::Sound(true))?;
+    assert_eq!(app.send_at(0, Message::TestNotification)?, 1);
+    assert_eq!(app.send_at(0, Message::TestNotification)?, 0);
+    app.send_at(0, Message::Delivered(Notice::Test, Err("offline".into())))?;
+    assert_eq!(app.data.delivery, Delivery::Failed);
+    assert_eq!(app.send_at(0, Message::TestNotification)?, 1);
+    app.send_at(0, Message::Delivered(Notice::Test, Ok(())))?;
+    assert_eq!(app.data.delivery, Delivery::Sent);
+    assert!(!app.recorder.reminders().sound);
+    app.send_at(0, Message::Save)?;
+    assert_eq!(app.data.page, Page::Today);
+    assert!(app.recorder.reminders().sound);
+    app.send_at(0, Message::Hide(app.window.unwrap()))?;
+    assert_eq!(app.send_at(0, running.clone())?, 0);
+    assert_eq!(app.send_at(119, running.clone())?, 0);
+    assert_eq!(app.send_at(120, running.clone())?, 1);
+    assert!(app.data.progress.svg().contains("#ffc14b"));
+    assert_eq!(app.send_at(121, running.clone())?, 0);
+    assert_eq!(app.send_at(180, running)?, 1);
+    assert_eq!(app.data.progress.svg(), playtime_tray::icons::LIMIT_REACHED);
+    assert!(app.window.is_none());
+    app.send_at(180, Message::Show(Page::Settings))?;
+    assert_eq!(app.data.form.lead, "1");
+    assert_eq!(app.data.delivery, Delivery::Idle);
+    app.send_at(180, Message::Warn(false))?;
+    app.send_at(180, Message::AtLimit(false))?;
+    app.send_at(180, Message::Save)?;
+    assert_eq!(app.recorder.reminders().warning_minutes, 0);
+    assert!(!app.recorder.reminders().at_limit);
+    Ok(())
 }
 
 #[test]

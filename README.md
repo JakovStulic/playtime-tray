@@ -2,7 +2,7 @@
 
 A lightweight Linux system tray app for tracking Steam playtime.
 
-Playtime Tray tracks running games, keeps daily totals in SQLite and shows how much time you have left. The first desktop build targets KDE Plasma on CachyOS with Steam installed from the system packages. Desktop notifications, a history view and automatic startup are still planned.
+Playtime Tray tracks running games, keeps daily totals in SQLite and can remind you before and at your daily limit. The first desktop build targets KDE Plasma on CachyOS with Steam installed from the system packages. A history view and automatic startup are still planned.
 
 ## Try the Plasma tray
 
@@ -12,12 +12,22 @@ From the project directory in a Plasma session, stop any terminal watcher with *
 cargo run --locked -- --tray
 ```
 
-The window opens to **Today** if you have a saved daily limit. Otherwise it opens to **Settings**. Enter a positive whole number of minutes and select **Save limit**, or choose **Today** to track without setting one. You can change the limit during play. Changes apply to today and future days.
+The window opens to **Today** if you have a saved daily limit. Otherwise it opens to **Settings**. Enter a positive whole number of minutes and select **Save settings**, or choose **Today** to track without setting a limit. You can change the limit during play. Changes apply to today and future days.
 
 - **Today** shows the time spent playing and the time left or over your limit. Select a game to see its local start and stop times. A running game is marked **Playing**. Durations under a minute appear as **Under 1 min**.
 - **Close** the window with × or **Esc** to keep tracking in the tray. Click the controller icon to reopen Today. Plasma may put the icon in the hidden items menu. On Wayland, the compositor controls window placement and focus.
-- **Hover** over the icon for a summary. The ring fills as you play. For limits longer than 20 minutes, it turns amber with 20 minutes left. It turns red at the limit and stays full as play continues.
+- **Hover** over the icon for a summary. The ring fills as you play. It turns amber at the advance warning if enabled, then red at the limit. It stays full as play continues.
 - **Right-click** the icon for Today, Settings or **Quit**. Quit saves the final interval and stops tracking. You can also quit from Settings or press **Ctrl+C** in the launching terminal.
+
+### Reminders
+
+In **Settings**, choose how many minutes before the limit you want an **Advance warning**. The suggested warning is 20 minutes. For shorter limits, enter a warning shorter than the limit or switch it off. **Notify at the limit** works independently. Neither alert stops your game.
+
+**Notification sound** is off by default. **Test notification** uses the current sound switch even before you save. You can test as often as you like. Your desktop controls whether to show popups and honor [notification sound hints](https://specifications.freedesktop.org/notification/latest-single/#hints).
+
+The tray attempts each alert once per local day, even across restarts. A failed delivery is reported in Settings and the terminal. Tracking continues. If one scan crosses both thresholds, only the limit alert applies. Editing settings updates the ring immediately without sending an alert or resetting earlier attempts.
+
+To try both alerts on a fresh day, set a **3 min** limit and a **1 min** warning. Save, close the window and play. Expect a warning at two minutes and a limit alert at three. If you have already played today, add today's whole minutes to the test limit. Restore your usual settings afterward.
 
 ### Window appearance
 
@@ -32,7 +42,7 @@ The default renderer supports transparent, rounded corners. The software fallbac
 
 ## Terminal mode
 
-The terminal watcher runs without a window or tray icon. To switch to the desktop, press **Ctrl+C** to save and quit, then run `cargo run --locked -- --tray`. Both modes share the same data and only one watcher can run at a time.
+The terminal watcher runs without a window, tray icon or reminders. To switch to the desktop, press **Ctrl+C** to save and quit, then run `cargo run --locked -- --tray`. Both modes share the same data and only one watcher can run at a time. If you use `--limit` to set a target no longer than your advance warning, the watcher disables that warning. You can re-enable it in Settings.
 
 ```sh
 cargo run --locked
@@ -61,6 +71,8 @@ Times in brackets show seconds since startup. Durations use hours, minutes and s
 
 The database lives at `$XDG_DATA_HOME/playtime-tray/playtime.sqlite3`, normally `~/.local/share/playtime-tray/playtime.sqlite3`. One watcher can write to this directory at a time. The `watcher.lock` file may remain after exit. The operating system releases the lock automatically.
 
+On the first watcher launch with a version 1 database, the app saves a private `playtime-v1-*.sqlite3` backup in the same directory before upgrading to version 2. The read-only `--today` command works with both versions. Existing limits of 20 minutes or less start with the advance warning off.
+
 The tracker saves the daily total and open game sessions together on launches, exits, minute updates, day changes and clean shutdown. If the watcher crashes, the next run closes interrupted sessions at their last saved checkpoint. Up to about a minute of play may be lost. Time while the watcher was closed adds nothing.
 
 On systems with logind, the watcher listens for sleep and resume over the system D-Bus. It requests a short delay to save before suspend. When sleep notifications are unavailable, the monotonic clock still excludes sleep and the watcher checks for games again on wake.
@@ -69,13 +81,13 @@ On systems with logind, the watcher listens for sleep and resume over the system
 
 The detector checks process ownership and names in `/proc`. It reads launch arguments only for the current user's `reaper` processes, looking for `SteamLaunch` and a numeric `AppId=` before `--`. Multiple helpers for the same app count as one launch until the last helper exits. Steam can change this helper. It may also cover launchers, tools or shader preparation.
 
-The detector looks up names in Steam's local library files and the matching app manifest, falling back to `Steam app <id>`. The database stores observed app IDs and names, session times, local dates, elapsed playtime and daily targets. The tracker makes no network requests and never saves process arguments or environments.
+The detector looks up names in Steam's local library files and the matching app manifest, falling back to `Steam app <id>`. The database stores observed app IDs and names, session times, local dates, elapsed playtime, daily targets, reminder preferences and daily alert attempts. The tracker makes no network requests and never saves process arguments or environments.
 
 ## Development
 
 Use stable Rust with Cargo, rustfmt, Clippy, a C compiler and system time zone data. On CachyOS the `rust` package includes the Rust tools. If you already use rustup, it reads `rust-toolchain.toml` when you enter the project and run Cargo.
 
-Cargo downloads dependencies on the first build. The tracker uses `keyvalues-parser` for Steam files, `nix` for Linux clocks, polling and signals, `jiff` for local dates and time zones, `dbus` for sleep notifications and `rusqlite` with bundled SQLite for storage.
+Cargo downloads dependencies on the first build. The tracker uses `keyvalues-parser` for Steam files, `nix` for Linux clocks, polling and signals, `jiff` for local dates and time zones, `dbus` for sleep signals and desktop notifications, and `rusqlite` with bundled SQLite for storage.
 
 The desktop mode uses Iced with wgpu and a Tiny Skia fallback on Wayland or X11. It sends icons rendered by `resvg` to Plasma through `ksni`. It needs a graphical session with a D-Bus session bus and a system tray that supports StatusNotifierItem.
 

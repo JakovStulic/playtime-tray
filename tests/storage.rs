@@ -3,7 +3,7 @@ use jiff::{
     civil::{Date, date},
 };
 use playtime_tray::steam::{AppId, GameNames};
-use playtime_tray::storage::{Recorder, saved_day};
+use playtime_tray::storage::{Alert, Recorder, Reminders, saved_day};
 use playtime_tray::tracking::{Change, Day, Sample};
 use rusqlite::Connection;
 use std::collections::BTreeSet;
@@ -328,4 +328,198 @@ fn live_limit_change_checkpoints_without_restarting_the_game() {
     assert_eq!(sessions.len(), 2);
     assert_eq!(sessions[0].start, at(40).local.timestamp());
     assert_eq!(sessions[1].end, Some(at(36).local.timestamp()));
+}
+
+#[test]
+fn upgrade_backs_up_v1_and_preserves_playtime_and_target() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path();
+    let original = db(path);
+    original
+        .execute_batch(include_str!("../src/storage/schema.sql"))
+        .unwrap();
+    original
+        .execute_batch(
+            "UPDATE settings SET limit_minutes=120;
+        INSERT INTO days VALUES ('2026-12-31', 24000000000, 120);
+        INSERT INTO games VALUES (440,'Example');
+        INSERT INTO segments VALUES (1,440,'2026-12-31',0,24000,NULL,24000000000);",
+        )
+        .unwrap();
+    drop(original);
+    let date = start().date();
+    let backups = || {
+        std::fs::read_dir(path)
+            .unwrap()
+            .flatten()
+            .filter(|f| f.file_name().to_string_lossy().starts_with("playtime-v1-"))
+            .map(|f| f.path())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(saved(path, date).total, seconds(24));
+    assert!(backups().is_empty());
+    let r = open(path);
+    assert_eq!(r.reminders(), Reminders::default());
+    assert_eq!(r.day(date).unwrap().games[&A], seconds(24));
+    assert_eq!(r.day(date).unwrap().limit_minutes, Some(120));
+    assert!(r.sessions(date, A).unwrap()[0].end.is_some());
+    drop(r);
+    drop(open(path));
+    assert_eq!(backups().len(), 1);
+    let backup = Connection::open(&backups()[0]).unwrap();
+    let version: u32 = backup
+        .query_row("PRAGMA user_version", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(version, 1);
+    let total: i64 = backup
+        .query_row("SELECT total_ns FROM days", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(total, 24_000_000_000);
+    assert!(
+        backup
+            .prepare("SELECT 1 FROM segments WHERE end_utc_ms IS NULL")
+            .unwrap()
+            .exists([])
+            .unwrap()
+    );
+}
+
+fn configure(r: &mut Recorder, t: u64, limit: u32, lead: u32, at_limit: bool) {
+    r.set_preferences(
+        at(t),
+        NonZeroU32::new(limit).unwrap(),
+        Reminders {
+            warning_minutes: lead,
+            at_limit,
+            sound: true,
+        },
+        &mut GameNames::default(),
+    )
+    .unwrap();
+}
+
+fn playing(r: &mut Recorder, t: u64) -> Option<Alert> {
+    r.observe_with_alerts(at(t), &BTreeSet::from([A, B]), &mut GameNames::default())
+        .unwrap()
+}
+
+#[test]
+fn reminders_follow_unique_daily_time_and_survive_restart_and_edits() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut r = open(dir.path());
+    configure(&mut r, 0, 3, 1, true);
+    assert_eq!(playing(&mut r, 0), None);
+    assert_eq!(playing(&mut r, 119), None);
+    assert_eq!(
+        playing(&mut r, 120),
+        Some(Alert::Warning { minutes_left: 1 })
+    );
+    drop(r);
+    let mut r = open(dir.path());
+    assert_eq!(
+        r.reminders(),
+        Reminders {
+            warning_minutes: 1,
+            at_limit: true,
+            sound: true
+        }
+    );
+    assert_eq!(playing(&mut r, 120), None);
+    assert_eq!(playing(&mut r, 180), Some(Alert::Limit));
+    drop(r);
+    let mut r = open(dir.path());
+    configure(&mut r, 180, 4, 1, true);
+    assert_eq!(playing(&mut r, 180), None);
+    assert_eq!(playing(&mut r, 240), None);
+    configure(&mut r, 240, 3, 1, true);
+    assert_eq!(playing(&mut r, 300), None);
+    assert_eq!(
+        playing(&mut r, 420),
+        Some(Alert::Warning { minutes_left: 1 })
+    );
+    assert_eq!(playing(&mut r, 480), Some(Alert::Limit));
+}
+
+#[test]
+fn cli_limit_changes_only_disable_warnings_that_no_longer_fit() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path();
+    let mut r = open(path);
+    configure(&mut r, 0, 60, 10, false);
+    drop(r);
+    for (minutes, warning_minutes) in [(11, 10), (10, 0), (60, 0)] {
+        let r = Recorder::open(
+            path,
+            start().date(),
+            NonZeroU32::new(minutes),
+            &mut GameNames::default(),
+        )
+        .unwrap();
+        assert_eq!(
+            r.reminders(),
+            Reminders {
+                warning_minutes,
+                at_limit: false,
+                sound: true
+            }
+        );
+        assert_eq!(r.day(start().date()).unwrap().limit_minutes, Some(minutes));
+    }
+}
+
+#[test]
+fn raising_the_limit_does_not_repeat_a_warning_or_suppress_the_limit_alert() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut r = open(dir.path());
+    configure(&mut r, 0, 3, 1, true);
+    assert_eq!(playing(&mut r, 0), None);
+    assert_eq!(
+        playing(&mut r, 120),
+        Some(Alert::Warning { minutes_left: 1 })
+    );
+    configure(&mut r, 120, 4, 1, true);
+    drop(r);
+    let mut r = open(dir.path());
+    assert_eq!(playing(&mut r, 120), None);
+    assert_eq!(playing(&mut r, 180), None);
+    assert_eq!(playing(&mut r, 240), Some(Alert::Limit));
+}
+
+#[test]
+fn delayed_scan_only_sends_limit_and_muted_alerts_stay_off() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut r = open(dir.path());
+    configure(&mut r, 0, 3, 1, true);
+    assert_eq!(playing(&mut r, 0), None);
+    assert_eq!(playing(&mut r, 185), Some(Alert::Limit));
+    configure(&mut r, 185, 3, 0, false);
+    assert_eq!(playing(&mut r, 420), None);
+    assert_eq!(playing(&mut r, 480), None);
+    assert_eq!(r.reminders().warning_minutes, 0);
+}
+
+#[test]
+fn editing_below_elapsed_does_not_notify_or_consume_the_day() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut r = open(dir.path());
+    assert_eq!(playing(&mut r, 0), None);
+    assert_eq!(playing(&mut r, 70), None);
+    configure(&mut r, 70, 1, 0, true);
+    assert_eq!(playing(&mut r, 71), None);
+    configure(&mut r, 71, 3, 1, false);
+    assert_eq!(
+        playing(&mut r, 120),
+        Some(Alert::Warning { minutes_left: 1 })
+    );
+    assert_eq!(playing(&mut r, 180), None);
+    assert!(
+        r.set_preferences(
+            at(181),
+            NonZeroU32::new(1).unwrap(),
+            r.reminders(),
+            &mut GameNames::default()
+        )
+        .is_err()
+    );
+    assert_eq!(r.day(start().date()).unwrap().limit_minutes, Some(3));
 }
