@@ -23,7 +23,9 @@ The window opens to **Today** if you have a saved daily limit. Otherwise it open
 
 In **Settings**, choose how many minutes before the limit you want an **Advance warning**. The suggested warning is 20 minutes. For shorter limits, enter a warning shorter than the limit or switch it off. **Notify at the limit** works independently. Neither alert stops your game.
 
-**Notification sound** is off by default. **Test notification** uses the current sound switch even before you save. You can test as often as you like. Your desktop controls whether to show popups and honor [notification sound hints](https://specifications.freedesktop.org/notification/latest-single/#hints).
+The controller on each notification has a full **yellow ring** for an advance warning or a full **red ring** at the limit. **Test notification** uses a neutral ring and the current sound switch even before you save. You can test as often as you like.
+
+**Notification sound** is off by default. Your desktop controls whether to show popups and honor [notification sound hints](https://specifications.freedesktop.org/notification/latest-single/#hints).
 
 The tray attempts each alert once per local day, even across restarts. A failed delivery is reported in Settings and the terminal. Tracking continues. If one scan crosses both thresholds, only the limit alert applies. Editing settings updates the ring immediately without sending an alert or resetting earlier attempts.
 

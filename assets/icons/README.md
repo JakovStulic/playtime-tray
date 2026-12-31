@@ -15,6 +15,14 @@ The intermediate SVGs are visual references at ten percentage point intervals. T
 3. Use mint `#44e3ad` until the configured warning window. Switch to amber `#ffc14b` when remaining time is at most the warning lead time, if enabled. At or over the limit use the full coral icon `#ff656f`. Show the actual overage in the tooltip.
 4. Redraw on each elapsed minute, on threshold crossings, changes to preferences, session end and local midnight. Keep the day's status visible after a game exits.
 
+## Notification icons
+
+The app embeds a 96 × 96 controller image in each notification. The full ring indicates the kind of alert. The tray continues to show proportional progress.
+
+| Test | Advance warning | Limit reached |
+| --- | --- | --- |
+| ![Neutral](idle.svg) | ![Yellow](advance-warning.svg) | ![Red](limit-reached.svg) |
+
 ## Visual checks
 
 With the example settings, 99 minutes should show a mint 297° arc and 100 minutes an amber 300° arc. Disabling the warning at 100 minutes should make that same 300° arc mint. At 120 minutes it becomes a full coral ring. At 128 minutes the tooltip should show eight minutes over.

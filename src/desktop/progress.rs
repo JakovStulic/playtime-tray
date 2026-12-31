@@ -82,20 +82,28 @@ impl Progress {
     }
 }
 
+/// Parse once when rendering several tray sizes from the same artwork.
+pub(super) fn rasterizer(svg: &str) -> impl Fn(u32) -> tiny_skia::Pixmap {
+    let tree = usvg::Tree::from_str(svg, &usvg::Options::default()).expect("embedded icon SVG");
+    move |size| {
+        let mut pixels = tiny_skia::Pixmap::new(size, size).unwrap();
+        let scale = size as f32 / tree.size().width();
+        resvg::render(
+            &tree,
+            tiny_skia::Transform::from_scale(scale, scale),
+            &mut pixels.as_mut(),
+        );
+        pixels
+    }
+}
+
 /// StatusNotifierItem expects straight-alpha ARGB bytes in network order.
 pub(super) fn pixmaps(svg: &str) -> Vec<ksni::Icon> {
-    let tree = usvg::Tree::from_str(svg, &usvg::Options::default()).expect("embedded tray SVG");
+    let render = rasterizer(svg);
     [16, 22, 24, 32, 44, 48, 64]
         .into_iter()
         .map(|size| {
-            let mut pixels = tiny_skia::Pixmap::new(size, size).unwrap();
-            let scale = size as f32 / tree.size().width();
-            resvg::render(
-                &tree,
-                tiny_skia::Transform::from_scale(scale, scale),
-                &mut pixels.as_mut(),
-            );
-            let data = pixels
+            let data = render(size)
                 .pixels()
                 .iter()
                 .flat_map(|p| {
