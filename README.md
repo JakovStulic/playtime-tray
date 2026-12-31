@@ -2,7 +2,7 @@
 
 A lightweight Linux system tray app for tracking Steam playtime.
 
-Playtime Tray tracks running games, keeps daily totals in SQLite and can remind you before and at your daily limit. The first desktop build targets KDE Plasma on CachyOS with Steam installed from the system packages. A history view and automatic startup are still planned.
+Playtime Tray tracks running games, shows playtime history and can remind you before and at your daily limit. The first desktop build targets KDE Plasma on CachyOS with Steam installed from the system packages. Automatic startup is still planned.
 
 ## Try the Plasma tray
 
@@ -18,6 +18,22 @@ The window opens to **Today** if you have a saved daily limit. Otherwise it open
 - **Close** the window with × or **Esc** to keep tracking in the tray. Click the controller icon to reopen Today. Plasma may put the icon in the hidden items menu. On Wayland, the compositor controls window placement and focus.
 - **Hover** over the icon for a summary. The ring fills as you play. It turns amber at the advance warning if enabled, then red at the limit. It stays full as play continues.
 - **Right-click** the icon for Today, Settings or **Quit**. Quit saves the final interval and stops tracking. You can also quit from Settings or press **Ctrl+C** in the launching terminal.
+
+### History
+
+Open **History** to see the last seven days, including today. Choose **30 days** for a longer view. The arrows beside the range move by a whole period. Select a day in the chart to see its games and saved limit. The dashed line follows changes to the limit. Only time beyond that day's limit appears in coral.
+
+The daily average includes zero-play days from the first recorded day onward. A dash marks an earlier date. The **Active** count uses the same range. Days with no saved limit have no target line. History uses local records from this computer, including play observed in terminal mode.
+
+Choose **By game** for a ranked breakdown of the entire period. Select **Other +** to expand games beyond the top five. Shares use the sum of game durations, so two simultaneous games each get their own time while the daily total counts the shared interval once.
+
+| Key in History | Action |
+| --- | --- |
+| **←** or **→** | Select the previous or next day. |
+| **Page Up** or **Page Down** | Move to the previous or next period. |
+| **7** or **3** | Return to the latest 7 or 30 days. |
+| **G** | Switch between the selected day and By game. |
+| **A** | Expand or collapse Other in By game. |
 
 ### Reminders
 
@@ -91,7 +107,7 @@ Use stable Rust with Cargo, rustfmt, Clippy, a C compiler and system time zone d
 
 Cargo downloads dependencies on the first build. The tracker uses `keyvalues-parser` for Steam files, `nix` for Linux clocks, polling and signals, `jiff` for local dates and time zones, `dbus` for sleep signals and desktop notifications, and `rusqlite` with bundled SQLite for storage.
 
-The desktop mode uses Iced with wgpu and a Tiny Skia fallback on Wayland or X11. It sends icons rendered by `resvg` to Plasma through `ksni`. It needs a graphical session with a D-Bus session bus and a system tray that supports StatusNotifierItem.
+The desktop mode uses Iced Canvas for the history charts, with wgpu and a Tiny Skia fallback on Wayland or X11. It sends icons rendered by `resvg` to Plasma through `ksni`. It needs a graphical session with a D-Bus session bus and a system tray that supports StatusNotifierItem.
 
 Run the same checks as CI from the repository root.
 

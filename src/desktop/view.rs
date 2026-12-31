@@ -1,3 +1,6 @@
+mod charts;
+mod history;
+
 use super::{Dashboard, Game, Message, Page, progress::duration, settings::Delivery};
 use iced::advanced::{Layout, Renderer as _, Widget, layout, renderer, widget::Tree};
 use iced::widget::{
@@ -152,6 +155,7 @@ pub(super) fn window(data: &Dashboard, id: window::Id) -> Element<'_, Message> {
         row![title, close].align_y(Center),
         row![
             tab("Today", Page::Today, data.page),
+            tab("History", Page::History, data.page),
             tab("Settings", Page::Settings, data.page)
         ]
         .spacing(6),
@@ -160,6 +164,7 @@ pub(super) fn window(data: &Dashboard, id: window::Id) -> Element<'_, Message> {
     .spacing(11);
     let content = match data.page {
         Page::Today => today(data, icon),
+        Page::History => history::view(data),
         Page::Settings => settings(data),
     };
     let date = data.date.strftime("%A, %-d %B %Y").to_string();
@@ -172,6 +177,7 @@ pub(super) fn window(data: &Dashboard, id: window::Id) -> Element<'_, Message> {
         column![
             header,
             scrollable(content)
+                .id("page")
                 .height(Fill)
                 .direction(scrollable::Direction::Vertical(
                     scrollable::Scrollbar::new()
@@ -179,7 +185,11 @@ pub(super) fn window(data: &Dashboard, id: window::Id) -> Element<'_, Message> {
                         .scroller_width(5)
                         .spacing(10)
                 )),
-            footer
+            if data.page == Page::History {
+                Element::from(space().height(0))
+            } else {
+                footer.into()
+            }
         ]
         .spacing(0),
     )

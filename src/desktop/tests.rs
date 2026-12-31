@@ -44,8 +44,8 @@ fn repeated_activation_reuses_the_window_until_it_is_closed() {
     assert!(window.is_none());
     let _ = present(&mut window);
     assert_ne!(window, Some(first));
-    assert_eq!(compact_size(Size::new(1920., 1080.)), SIZE);
-    let small = compact_size(Size::new(360., 480.));
+    assert_eq!(compact_size(Size::new(1920., 1080.), Page::Today), SIZE);
+    let small = compact_size(Size::new(360., 480.), Page::History);
     assert!(small.width <= 360. && small.height <= 480.);
 }
 
@@ -70,6 +70,94 @@ fn panel_click_and_menu_use_the_daemon_channel() {
     assert!(matches!(inbox.try_recv(), Ok(Message::Quit)));
 }
 
+fn sample_history(period: playtime_tray::storage::Period) -> Dashboard {
+    use playtime_tray::{
+        storage::{History, HistoryDay},
+        tracking::Day,
+    };
+    let mut data = data();
+    let mut days = Vec::new();
+    for i in 0..period.days() {
+        let date = data
+            .date
+            .checked_sub(jiff::Span::new().days(period.days() - 1 - i))
+            .unwrap();
+        let minutes = [85, 0, 133, 60, 110, 165, 74][i as usize % 7];
+        let mut play = Day {
+            total: Duration::from_secs(minutes * 60),
+            limit_minutes: Some(if i < 2 { 90 } else { 120 }),
+            ..Day::default()
+        };
+        if minutes > 0 {
+            let times = match i % 7 {
+                5 => [90, 30, 30, 15],
+                6 => [45, 20, 9, 0],
+                2 => [60, 43, 30, 0],
+                3 => [0, 30, 0, 30],
+                _ => [minutes, 0, 0, 0],
+            };
+            for (j, m) in times.into_iter().enumerate().filter(|(_, m)| *m > 0) {
+                play.games.insert(
+                    AppId::new(j as u32 + 1).unwrap(),
+                    Duration::from_secs(60 * m),
+                );
+            }
+        }
+        days.push(HistoryDay { date, play });
+    }
+    let mut state = history::State::new(
+        period,
+        History {
+            first_tracked: jiff::civil::date(2026, 1, 1),
+            days,
+        },
+        &mut GameNames::default(),
+    );
+    for game in &data.games {
+        state.names.insert(game.id, game.name.clone());
+    }
+    state.names.insert(AppId::new(4).unwrap(), "Balatro".into());
+    state.selected -= 1;
+    data.history = Some(state);
+    data.page = Page::History;
+    data
+}
+
+// The stock headless wgpu renderer forces 4x MSAA. Match the daemon's
+// single-sample canvas when testing transitions on the same surface.
+async fn preview_renderer(backend: &str) -> Renderer {
+    if backend != "wgpu" {
+        return Renderer::new(Font::DEFAULT, Pixels(16.), Some(backend))
+            .await
+            .unwrap();
+    }
+    use iced_wgpu::{graphics, wgpu};
+    let instance = wgpu::Instance::new(&wgpu::InstanceDescriptor::from_env_or_default());
+    let adapter = instance
+        .request_adapter(&wgpu::RequestAdapterOptions::default())
+        .await
+        .unwrap();
+    let (device, queue) = adapter
+        .request_device(&wgpu::DeviceDescriptor {
+            required_limits: wgpu::Limits {
+                max_bind_groups: 2,
+                ..Default::default()
+            },
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    let engine = iced_wgpu::Engine::new(
+        &adapter,
+        device,
+        queue,
+        wgpu::TextureFormat::Rgba8Unorm,
+        None,
+        graphics::Shell::headless(),
+    );
+    Renderer::Primary(iced_wgpu::Renderer::new(engine, Font::DEFAULT, Pixels(16.)))
+}
+
 #[test]
 fn render_compact_views_and_click_controls() {
     let mut data = data();
@@ -77,12 +165,7 @@ fn render_compact_views_and_click_controls() {
     // Keep CI independent of graphics drivers. Exercise the transparent
     // presentation path explicitly with PLAYTIME_PREVIEW_BACKEND=wgpu.
     let backend = std::env::var("PLAYTIME_PREVIEW_BACKEND").unwrap_or_else(|_| "tiny-skia".into());
-    let mut renderer = iced::futures::executor::block_on(Renderer::new(
-        Font::DEFAULT,
-        Pixels(16.0),
-        Some(&backend),
-    ))
-    .expect("requested preview renderer is unavailable");
+    let mut renderer = iced::futures::executor::block_on(preview_renderer(&backend));
     let rounded = matches!(renderer, Renderer::Primary(_));
     for name in [
         "today",
@@ -95,8 +178,54 @@ fn render_compact_views_and_click_controls() {
         "paused",
         "over",
         "small",
+        "history",
+        "shares",
+        "month",
+        "small-history",
+        "first-day",
+        "single-game",
+        "many-games",
+        "expanded-other",
+        "no-history",
     ] {
         match name {
+            "history" => data = sample_history(playtime_tray::storage::Period::Week),
+            "shares" => data.history.as_mut().unwrap().by_game = true,
+            "month" => data = sample_history(playtime_tray::storage::Period::ThirtyDays),
+            "first-day" => {
+                let (_dir, mut app, _delays) = desktop().unwrap();
+                app.send_at(0, Message::Show(Page::History)).unwrap();
+                data = app.data;
+            }
+            "single-game" => {
+                let (_dir, mut app, _delays) = desktop().unwrap();
+                let running =
+                    Message::Scanned(Some(BTreeSet::from([AppId::new(2694490).unwrap()])));
+                app.send_at(0, running.clone()).unwrap();
+                app.send_at(165, running).unwrap();
+                app.send_at(165, Message::Show(Page::History)).unwrap();
+                let state = app.data.history.as_mut().unwrap();
+                state
+                    .names
+                    .insert(AppId::new(2694490).unwrap(), "Path of Exile 2".into());
+                state.by_game = true;
+                data = app.data;
+            }
+            "expanded-other" => data.history.as_mut().unwrap().expanded = true,
+            "many-games" => {
+                data = sample_history(playtime_tray::storage::Period::Week);
+                let state = data.history.as_mut().unwrap();
+                for i in 5..=9 {
+                    let id = AppId::new(i).unwrap();
+                    state.names.insert(id, format!("Steam game {i}"));
+                    state
+                        .totals
+                        .games
+                        .insert(id, Duration::from_secs(60 * u64::from(i)));
+                }
+                state.by_game = true;
+            }
+            "no-history" => data.history = None,
             "expanded" => {
                 let start = data
                     .date
@@ -135,6 +264,8 @@ fn render_compact_views_and_click_controls() {
         }
         let bounds = if name.starts_with("small") {
             Size::new(322.0, 378.0)
+        } else if data.page == Page::History {
+            HISTORY_SIZE
         } else {
             SIZE
         };
@@ -179,6 +310,14 @@ fn render_compact_views_and_click_controls() {
             }
         }
         assert_eq!(pixel(18, 18)[3], 255);
+        // Switch from game shares to the month and then to an empty day
+        // using the same renderer. No chart should bleed into the next page.
+        if name == "shares" {
+            assert_eq!(pixel(120, 460), [90, 227, 189, 255]);
+        }
+        if name == "month" || name == "first-day" {
+            assert_eq!(pixel(120, 460), [26, 33, 48, 255]);
+        }
         assert!(
             pixels
                 .as_chunks::<4>()
@@ -195,9 +334,11 @@ fn render_compact_views_and_click_controls() {
             .save_png(std::path::Path::new(&dir).join(format!("{name}.png")))
             .unwrap();
         }
-        if matches!(name, "today" | "settings") {
+        if matches!(name, "today" | "settings" | "history" | "many-games") {
             let clicks: &[(f32, f32)] = match name {
-                "today" => &[(80., 315.), (305., 65.), (375., 27.)],
+                "many-games" => &[(175., 537.)],
+                "today" => &[(80., 315.), (205., 65.), (330., 65.), (375., 27.)],
+                "history" => &[(285., 123.), (343., 123.), (130., 270.), (145., 382.)],
                 _ => &[
                     (370., 197.),
                     (370., 238.),
@@ -224,11 +365,25 @@ fn render_compact_views_and_click_controls() {
                 matches!(
                     (name, messages.as_slice()),
                     (
+                        "many-games",
+                        [Message::History(history::Action::ToggleOther)]
+                    ) | (
                         "today",
                         [
                             Message::Expand(_),
+                            Message::Show(Page::History),
                             Message::Show(Page::Settings),
                             Message::Hide(_)
+                        ]
+                    ) | (
+                        "history",
+                        [
+                            Message::History(history::Action::Period(
+                                playtime_tray::storage::Period::ThirtyDays
+                            )),
+                            Message::History(history::Action::Previous),
+                            Message::History(history::Action::Select(1)),
+                            Message::History(history::Action::ToggleGames),
                         ]
                     ) | (
                         "settings",
@@ -388,5 +543,108 @@ fn interrupted_scans_and_sleep_clear_running_labels_and_end_segments() -> Result
     let (_, sessions) = app.data.expanded.unwrap();
     assert_eq!(sessions.len(), 2);
     assert!(sessions.iter().all(|s| s.end.is_some()));
+    Ok(())
+}
+
+#[test]
+fn history_follows_play_and_midnight_only_while_visible() -> Result<()> {
+    use history::Action;
+    let (_dir, mut app, _delays) = desktop()?;
+    let id = AppId::new(440).unwrap();
+    let running = Message::Scanned(Some(BTreeSet::from([id])));
+    app.send_at(0, Message::Show(Page::History))?;
+    let window = app.window.unwrap();
+    let date = app.data.date;
+    app.send_at(0, running.clone())?;
+    app.send_at(60, running.clone())?;
+    let state = app.data.history.as_ref().unwrap();
+    assert_eq!(state.selected, 6);
+    assert_eq!(state.ranked(), vec![(id, Duration::from_secs(60))]);
+    app.send_at(60, Message::History(Action::ToggleGames))?;
+    app.send_at(12 * 3600 + 10, running.clone())?;
+    let state = app.data.history.as_ref().unwrap();
+    assert!(state.by_game);
+    assert_eq!(state.end(), date.tomorrow()?);
+    assert_eq!(
+        state.window.days[5].play.total,
+        Duration::from_secs(12 * 3600)
+    );
+    assert_eq!(state.window.days[6].play.total, Duration::from_secs(10));
+    assert_eq!(state.totals.active, 2);
+    app.send_at(12 * 3600 + 10, Message::History(Action::Step(-1)))?;
+    let state = app.data.history.as_ref().unwrap();
+    assert!(!state.by_game);
+    assert_eq!(state.selected, 5);
+    app.send_at(12 * 3600 + 10, Message::Hide(window))?;
+    assert!(app.data.history.is_none());
+    app.send_at(12 * 3600 + 70, running)?;
+    assert!(app.data.history.is_none());
+    assert!(app.recorder.is_playing());
+    Ok(())
+}
+
+#[test]
+fn history_shortcuts_navigate_periods_without_exceeding_recorded_dates() -> Result<()> {
+    use history::Action;
+    use keyboard::{Key, key::Named};
+    use playtime_tray::storage::Period;
+    let (dir, mut app, _delays) = desktop()?;
+    let today = app.data.date;
+    rusqlite::Connection::open(dir.path().join("playtime.sqlite3"))?
+        .execute("INSERT INTO days (local_day) VALUES ('2026-11-30')", [])?;
+    app.send_at(0, Message::Show(Page::History))?;
+    let key = |key| Message::History(Action::from_key(key).unwrap());
+    app.send_at(0, key(Key::Character("3".into())))?;
+    let state = app.data.history.as_ref().unwrap();
+    assert_eq!(state.period, Period::ThirtyDays);
+    assert_eq!(state.selected, 29);
+    assert_eq!(state.totals.tracked, 30);
+    app.send_at(0, key(Key::Named(Named::PageUp)))?;
+    app.send_at(0, key(Key::Named(Named::PageUp)))?;
+    let state = app.data.history.as_ref().unwrap();
+    assert_eq!(state.end(), jiff::civil::date(2026, 12, 1));
+    assert_eq!(state.totals.tracked, 2);
+    assert!(!state.has_previous());
+    app.send_at(0, key(Key::Named(Named::PageDown)))?;
+    app.send_at(0, key(Key::Named(Named::PageDown)))?;
+    assert_eq!(app.data.history.as_ref().unwrap().end(), today);
+    app.send_at(0, key(Key::Character("7".into())))?;
+    app.send_at(0, key(Key::Named(Named::ArrowLeft)))?;
+    app.send_at(0, key(Key::Character("g".into())))?;
+    app.send_at(0, key(Key::Character("a".into())))?;
+    let state = app.data.history.as_ref().unwrap();
+    assert_eq!(state.selected, 5);
+    assert!(state.by_game && state.expanded);
+    app.send_at(0, Message::Show(Page::Today))?;
+    assert!(app.data.history.is_none());
+    assert_eq!(
+        compact_size(Size::new(1920., 1080.), Page::History),
+        HISTORY_SIZE
+    );
+    Ok(())
+}
+
+#[test]
+fn history_handles_overlap_and_preserves_a_selection_during_live_updates() -> Result<()> {
+    use history::Action;
+    let (_dir, mut app, _delays) = desktop()?;
+    let a = AppId::new(440).unwrap();
+    let b = AppId::new(4400).unwrap();
+    app.send_at(0, Message::Show(Page::History))?;
+    app.send_at(0, Message::Scanned(Some(BTreeSet::from([a, b]))))?;
+    app.send_at(0, Message::History(Action::Select(2)))?;
+    app.send_at(60, Message::Scanned(Some(BTreeSet::from([b]))))?;
+    assert_eq!(app.data.history.as_ref().unwrap().selected, 2);
+    app.send_at(60, Message::History(Action::ToggleGames))?;
+    app.send_at(180, Message::Scanned(Some(BTreeSet::new())))?;
+    let state = app.data.history.as_ref().unwrap();
+    assert!(state.by_game);
+    assert_eq!(state.totals.total, Duration::from_secs(180));
+    assert_eq!(
+        state.ranked(),
+        vec![(b, Duration::from_secs(180)), (a, Duration::from_secs(60))]
+    );
+    app.send_at(180, Message::History(Action::Select(6)))?;
+    assert!(!app.data.history.as_ref().unwrap().by_game);
     Ok(())
 }

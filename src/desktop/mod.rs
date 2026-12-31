@@ -1,4 +1,5 @@
 //! An Iced daemon owns the recorder. Closing the window only releases its UI.
+mod history;
 mod notifications;
 mod progress;
 mod registration;
@@ -29,6 +30,7 @@ type Result<T> = std::result::Result<T, Box<dyn Error>>;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Page {
     Today,
+    History,
     Settings,
 }
 
@@ -38,6 +40,7 @@ enum Message {
     Suspend,
     Failed(String),
     Show(Page),
+    History(history::Action),
     Drag,
     Hide(window::Id),
     Screen(window::Id, Option<Size>),
@@ -68,6 +71,7 @@ struct Dashboard {
     narrow: bool,
     expanded: Option<(AppId, Vec<Session>)>,
     page: Page,
+    history: Option<history::State>,
     form: Form,
     delivery: Delivery,
 }
@@ -81,6 +85,7 @@ impl Dashboard {
             paused: false,
             narrow: false,
             expanded: None,
+            history: None,
             page: if progress.limit.is_some() {
                 Page::Today
             } else {
@@ -180,6 +185,8 @@ pub fn run() -> Result<()> {
         Desktop::view,
     )
     .title("Playtime Tray")
+    // Avoid stale chart pixels when OpenGL resolves successive multisampled canvases.
+    .antialiasing(false)
     .theme(Theme::Dark)
     .style(|_, _| iced::theme::Style {
         background_color: iced::Color::TRANSPARENT,
@@ -248,6 +255,9 @@ impl Desktop {
                         key: keyboard::Key::Named(keyboard::key::Named::Escape),
                         ..
                     } => Some(Message::Hide(id)),
+                    keyboard::Event::KeyPressed { key, .. } => {
+                        history::Action::from_key(key).map(Message::History)
+                    }
                     _ => None,
                 }),
         ])
@@ -262,8 +272,19 @@ impl Desktop {
     }
 
     fn refresh(&mut self, date: Date) -> Result<()> {
+        let previous = self.data.date;
         self.data.refresh(date, &self.recorder, &mut self.names)?;
+        if let Some(history) = &mut self.data.history
+            && let Err(error) = history.refresh(&self.recorder, &mut self.names, previous, date)
+        {
+            self.history_error(error);
+        }
         self.panel.publish(self.data.progress, self.data.paused)
+    }
+
+    fn history_error(&mut self, error: Box<dyn Error>) {
+        eprintln!("Could not read history ({error}). Tracking continues.");
+        self.data.history = None;
     }
 
     fn handle(
@@ -289,6 +310,10 @@ impl Desktop {
                     let previous = self.data.progress.played;
                     refresh |= played.as_secs() / 60 != previous.as_secs() / 60
                         || previous.is_zero() != played.is_zero()
+                        || day.limit_minutes.is_some_and(|minutes| {
+                            let limit = Duration::from_secs(u64::from(minutes) * 60);
+                            previous <= limit && played > limit
+                        })
                         || self.data.games.iter().filter(|g| g.running).any(|g| {
                             day.games.get(&g.id).is_some_and(|time| {
                                 g.time.is_zero() != time.is_zero()
@@ -327,13 +352,51 @@ impl Desktop {
                         self.data.delivery = Delivery::Idle;
                     }
                 }
+                let changed = self.data.page != page;
+                if page != Page::History {
+                    self.data.history = None;
+                } else if self.data.history.is_none() {
+                    let period = playtime_tray::storage::Period::Week;
+                    match self
+                        .recorder
+                        .history(self.data.date, period, &mut self.names)
+                    {
+                        Ok(window) => {
+                            self.data.history =
+                                Some(history::State::new(period, window, &mut self.names))
+                        }
+                        Err(error) => self.history_error(error),
+                    }
+                }
                 self.data.page = page;
                 self.data
                     .refresh(self.data.date, &self.recorder, &mut self.names)?;
-                return Ok(present(&mut self.window));
+                let was_open = self.window.is_some();
+                let mut task = present(&mut self.window);
+                if changed
+                    && was_open
+                    && let Some(id) = self.window
+                {
+                    use iced::widget::operation;
+                    task = Task::batch([
+                        task,
+                        window::monitor_size(id).map(move |size| Message::Screen(id, size)),
+                        operation::snap_to("page", operation::RelativeOffset::START),
+                    ]);
+                }
+                return Ok(task);
+            }
+            Message::History(action) => {
+                if let Some(history) = &mut self.data.history
+                    && let Err(error) =
+                        history.update(action, &self.recorder, &mut self.names, self.data.date)
+                {
+                    self.history_error(error);
+                }
             }
             Message::Hide(id) if self.window == Some(id) => {
                 self.data.expanded = None;
+                self.data.history = None;
                 return Ok(hide(&mut self.window));
             }
             Message::Drag => {
@@ -341,12 +404,10 @@ impl Desktop {
                     return Ok(window::drag(id));
                 }
             }
-            Message::Screen(id, Some(screen)) if self.window == Some(id) => {
-                let size = compact_size(screen);
+            Message::Screen(id, screen) if self.window == Some(id) => {
+                let size = compact_size(screen.unwrap_or(Size::INFINITE), self.data.page);
                 self.data.narrow = size.width < 380.0;
-                if size != SIZE {
-                    return Ok(window::resize(id, size));
-                }
+                return Ok(window::resize(id, size));
             }
             Message::Expand(id) => {
                 self.data.expanded = if self
@@ -407,10 +468,17 @@ impl Desktop {
 
 const SIZE: Size = Size::new(412.0, 512.0);
 
-fn compact_size(screen: Size) -> Size {
+const HISTORY_SIZE: Size = Size::new(412.0, 566.0);
+
+fn compact_size(screen: Size, page: Page) -> Size {
+    let desired = if page == Page::History {
+        HISTORY_SIZE
+    } else {
+        SIZE
+    };
     Size::new(
-        SIZE.width.min((screen.width - 24.0).max(1.0)),
-        SIZE.height.min((screen.height - 84.0).max(1.0)),
+        desired.width.min((screen.width - 24.0).max(1.0)),
+        desired.height.min((screen.height - 84.0).max(1.0)),
     )
 }
 
@@ -423,7 +491,7 @@ fn present(window: &mut Option<window::Id>) -> Task<Message> {
         position: window::Position::SpecificWith(|size, screen| {
             Point::new(
                 (screen.width - size.width - 16.0).max(0.0),
-                (screen.height - size.height - 72.0).max(0.0),
+                (screen.height - HISTORY_SIZE.height - 72.0).max(0.0),
             )
         }),
         decorations: false,
