@@ -25,6 +25,7 @@ impl Action {
             Key::Named(Named::PageDown) => Some(Self::Next),
             Key::Character("7") => Some(Self::Period(Period::Week)),
             Key::Character("3") => Some(Self::Period(Period::ThirtyDays)),
+            Key::Character("m") => Some(Self::Period(Period::Month)),
             Key::Character("g") => Some(Self::ToggleGames),
             Key::Character("a") => Some(Self::ToggleOther),
             _ => None,
@@ -124,19 +125,24 @@ impl State {
         names: &mut GameNames,
         today: Date,
     ) -> Result<()> {
-        let span = Span::new().days(self.period.days());
         match action {
             Action::Period(period) => self.load(recorder, names, period, today)?,
             Action::Previous if self.has_previous() => {
-                self.load(recorder, names, self.period, self.end().checked_sub(span)?)?;
-            }
-            Action::Next if self.end() < today => {
                 self.load(
                     recorder,
                     names,
                     self.period,
-                    self.end().checked_add(span)?.min(today),
+                    self.window.days[0].date.yesterday()?,
                 )?;
+            }
+            Action::Next if self.end() < today => {
+                let end = match self.period {
+                    Period::Month => self.end().tomorrow()?.last_of_month(),
+                    period => self
+                        .end()
+                        .checked_add(Span::new().days(period.days_ending(self.end())))?,
+                };
+                self.load(recorder, names, self.period, end.min(today))?;
             }
             Action::Select(index) if index < self.window.days.len() => {
                 self.selected = index;

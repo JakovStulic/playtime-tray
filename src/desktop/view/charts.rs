@@ -167,8 +167,10 @@ impl canvas::Program<Message> for Days<'_> {
                     dash += 7.;
                 }
             }
-            let week = days.len() == 7;
-            if week || i % 5 == 0 || i == days.len() - 1 {
+            let week = self.0.period == playtime_tray::storage::Period::Week;
+            let last = days.len() - 1;
+            let tick = step >= 28. || i == last || (i % 5 == 0 && (last - i) as f32 * step >= 24.);
+            if week || tick {
                 let format = if week && step >= 33. { "%a" } else { "%-d" };
                 label(
                     &mut frame,

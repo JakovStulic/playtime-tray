@@ -29,14 +29,16 @@ fn navigation(data: &Dashboard, state: &State) -> Element<'static, Message> {
     let start = state.window.days[0].date;
     let end = state.end();
     let show_year = start.year() != data.date.year();
-    let date_format = if show_year { "%-d %b %Y" } else { "%-d %b" };
-    let range = text(format!(
-        "{} – {}",
-        start.strftime(date_format),
-        end.strftime(date_format)
-    ))
-    .size(14)
-    .font(SEMI);
+    let month = state.period == Period::Month;
+    let range = if month {
+        end.strftime("%b %Y").to_string()
+    } else if start.month() == end.month() && !show_year {
+        format!("{} – {}", start.day(), end.strftime("%-d %b"))
+    } else {
+        let fmt = if show_year { "%-d %b %Y" } else { "%-d %b" };
+        format!("{} – {}", start.strftime(fmt), end.strftime(fmt))
+    };
+    let range = text(range).size(14).font(SEMI);
     let controls = row![
         control(
             "7 days",
@@ -48,12 +50,13 @@ fn navigation(data: &Dashboard, state: &State) -> Element<'static, Message> {
             state.period == Period::ThirtyDays,
             Some(Action::Period(Period::ThirtyDays))
         ),
+        control("Month", month, Some(Action::Period(Period::Month))),
         control("❮", false, state.has_previous().then_some(Action::Previous)),
         control("❯", false, (end < data.date).then_some(Action::Next)),
     ]
     .spacing(3)
     .align_y(Center);
-    if data.narrow || show_year {
+    if data.narrow || (!month && (show_year || start.month() != end.month())) {
         column![range, controls].spacing(5).into()
     } else {
         row![range, space::horizontal(), controls]

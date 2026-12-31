@@ -563,7 +563,7 @@ fn history_preserves_targets_and_includes_gaps_only_since_tracking_began() {
     let r = Recorder::open(dir.path(), today, NonZeroU32::new(120), &mut names).unwrap();
     for period in [Period::Week, Period::ThirtyDays] {
         let window = r.history(today, period, &mut names).unwrap();
-        let n = period.days() as usize;
+        let n = period.days_ending(today) as usize;
         assert_eq!(window.days.len(), n);
         assert_eq!(window.days[n - 4].date, start().date());
         assert_eq!(window.days[n - 4].play.limit_minutes, Some(2));

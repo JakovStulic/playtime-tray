@@ -21,7 +21,7 @@ The window opens to **Today** if you have a saved daily limit. Otherwise it open
 
 ### History
 
-Open **History** to see the last seven days, including today. Choose **30 days** for a longer view. The arrows beside the range move by a whole period. Select a day in the chart to see its games and saved limit. The dashed line follows changes to the limit. Only time beyond that day's limit appears in coral.
+Open **History** to see the last seven days, including today. Choose **30 days** for a rolling window or **Month** for the calendar month starting on the 1st. The current month runs through today. Earlier months include every day, including February 29 in leap years. The arrows beside the range move by a whole period. Select a day in the chart to see its games and saved limit. The dashed line follows changes to the limit. Only time beyond that day's limit appears in coral.
 
 The daily average includes zero-play days from the first recorded day onward. A dash marks an earlier date. The **Active** count uses the same range. Days with no saved limit have no target line. History uses local records from this computer, including play observed in terminal mode.
 
@@ -32,6 +32,7 @@ Choose **By game** for a ranked breakdown of the entire period. Select **Other +
 | **←** or **→** | Select the previous or next day. |
 | **Page Up** or **Page Down** | Move to the previous or next period. |
 | **7** or **3** | Return to the latest 7 or 30 days. |
+| **M** | Show the current calendar month. |
 | **G** | Switch between the selected day and By game. |
 | **A** | Expand or collapse Other in By game. |
 

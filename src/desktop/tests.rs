@@ -76,11 +76,14 @@ fn sample_history(period: playtime_tray::storage::Period) -> Dashboard {
         tracking::Day,
     };
     let mut data = data();
+    if period == playtime_tray::storage::Period::Month {
+        data.date = jiff::civil::date(2026, 12, 31);
+    }
     let mut days = Vec::new();
-    for i in 0..period.days() {
+    for i in 0..period.days_ending(data.date) {
         let date = data
             .date
-            .checked_sub(jiff::Span::new().days(period.days() - 1 - i))
+            .checked_sub(jiff::Span::new().days(period.days_ending(data.date) - 1 - i))
             .unwrap();
         let minutes = [85, 0, 133, 60, 110, 165, 74][i as usize % 7];
         let mut play = Day {
@@ -181,6 +184,7 @@ fn render_compact_views_and_click_controls() {
         "history",
         "shares",
         "month",
+        "calendar",
         "small-history",
         "first-day",
         "single-game",
@@ -191,6 +195,7 @@ fn render_compact_views_and_click_controls() {
         match name {
             "history" => data = sample_history(playtime_tray::storage::Period::Week),
             "shares" => data.history.as_mut().unwrap().by_game = true,
+            "calendar" => data = sample_history(playtime_tray::storage::Period::Month),
             "month" => data = sample_history(playtime_tray::storage::Period::ThirtyDays),
             "first-day" => {
                 let (_dir, mut app, _delays) = desktop().unwrap();
@@ -334,17 +339,28 @@ fn render_compact_views_and_click_controls() {
             .save_png(std::path::Path::new(&dir).join(format!("{name}.png")))
             .unwrap();
         }
-        if matches!(name, "today" | "settings" | "history" | "many-games") {
+        if matches!(
+            name,
+            "today" | "settings" | "history" | "calendar" | "many-games"
+        ) {
             let clicks: &[(f32, f32)] = match name {
                 "many-games" => &[(175., 537.)],
                 "today" => &[(80., 315.), (205., 65.), (330., 65.), (375., 27.)],
-                "history" => &[(285., 123.), (343., 123.), (130., 270.), (145., 382.)],
+                "calendar" => &[(67., 260.), (386., 260.)],
+                "history" => &[
+                    (232., 123.),
+                    (295., 123.),
+                    (343., 123.),
+                    (130., 270.),
+                    (145., 382.),
+                ],
                 _ => &[
                     (370., 197.),
                     (370., 238.),
                     (370., 272.),
                     (80., 344.),
                     (315., 344.),
+                    (206., 405.),
                 ],
             };
             let mut messages = vec![];
@@ -365,6 +381,12 @@ fn render_compact_views_and_click_controls() {
                 matches!(
                     (name, messages.as_slice()),
                     (
+                        "calendar",
+                        [
+                            Message::History(history::Action::Select(0)),
+                            Message::History(history::Action::Select(30))
+                        ]
+                    ) | (
                         "many-games",
                         [Message::History(history::Action::ToggleOther)]
                     ) | (
@@ -381,6 +403,9 @@ fn render_compact_views_and_click_controls() {
                             Message::History(history::Action::Period(
                                 playtime_tray::storage::Period::ThirtyDays
                             )),
+                            Message::History(history::Action::Period(
+                                playtime_tray::storage::Period::Month
+                            )),
                             Message::History(history::Action::Previous),
                             Message::History(history::Action::Select(1)),
                             Message::History(history::Action::ToggleGames),
@@ -392,7 +417,8 @@ fn render_compact_views_and_click_controls() {
                             Message::AtLimit(false),
                             Message::Sound(true),
                             Message::TestNotification,
-                            Message::Save
+                            Message::Save,
+                            Message::Quit
                         ]
                     )
                 ),
@@ -646,5 +672,47 @@ fn history_handles_overlap_and_preserves_a_selection_during_live_updates() -> Re
     );
     app.send_at(180, Message::History(Action::Select(6)))?;
     assert!(!app.data.history.as_ref().unwrap().by_game);
+    Ok(())
+}
+
+#[test]
+fn calendar_pages_include_the_first_and_last_day_and_stop_at_today() -> Result<()> {
+    use history::Action;
+    use jiff::civil::date;
+    let (dir, mut app, _delays) = desktop()?;
+    rusqlite::Connection::open(dir.path().join("playtime.sqlite3"))?.execute_batch(
+        "INSERT INTO days (local_day,total_ns) VALUES ('2024-01-01',60000000000), ('2024-02-01',120000000000), ('2024-02-29',180000000000);"
+    )?;
+    let today = date(2024, 3, 8);
+    let mut names = GameNames::default();
+    let mut state = sample_history(playtime_tray::storage::Period::Week)
+        .history
+        .unwrap();
+    let month = Action::from_key(keyboard::Key::Character("m".into())).unwrap();
+    let mut navigate =
+        |state: &mut history::State, action| state.update(action, &app.recorder, &mut names, today);
+    navigate(&mut state, month)?;
+    assert_eq!(state.window.days.len(), 8);
+    assert_eq!(state.end(), today);
+    navigate(&mut state, Action::Previous)?;
+    assert_eq!(state.window.days[0].date, date(2024, 2, 1));
+    assert_eq!(state.end(), date(2024, 2, 29));
+    assert_eq!(state.totals.total, Duration::from_secs(300));
+    navigate(&mut state, Action::Previous)?;
+    assert_eq!(state.window.days.len(), 31);
+    assert!(!state.has_previous());
+    navigate(&mut state, Action::Next)?;
+    assert_eq!(state.end(), date(2024, 2, 29));
+    navigate(&mut state, Action::Next)?;
+    assert_eq!(state.end(), today);
+    app.send_at(0, Message::Show(Page::History))?;
+    app.send_at(0, Message::History(month))?;
+    app.send_at(0, Message::History(Action::Select(0)))?;
+    let history = app.data.history.as_ref().unwrap();
+    assert_eq!(
+        history.window.days[history.selected].date,
+        date(2026, 12, 1)
+    );
+    assert_eq!(history.end(), date(2026, 12, 31));
     Ok(())
 }

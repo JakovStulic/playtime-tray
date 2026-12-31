@@ -511,18 +511,16 @@ fn settings(data: &Dashboard) -> Element<'_, Message> {
     .extend(status.map(|s| s.size(13).into()))
     .extend([
         rule(),
-        row![
-            text("Applies to today and future days.")
-                .size(13)
-                .color(MUTED)
-                .width(Fill),
-            button(text("Quit").size(14))
-                .padding([8, 14])
-                .style(flat)
-                .on_press(Message::Quit)
-        ]
-        .spacing(16)
-        .align_y(Center)
+        container(
+            button(text("Quit Playtime Tray").size(14).font(SEMI))
+                .padding([8, 16])
+                .style(|theme, status| button::Style {
+                    border: border::rounded(7).width(1).color(LINE),
+                    ..flat(theme, status)
+                })
+                .on_press(Message::Quit),
+        )
+        .center_x(Fill)
         .into(),
         space().height(1).into(),
     ])
