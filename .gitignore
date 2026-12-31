@@ -1,0 +1,9 @@
+/target/
+
+# Keep local play history and SQLite journals out of Git.
+*.sqlite
+*.sqlite-*
+*.sqlite3
+*.sqlite3-*
+*.db
+*.db-*

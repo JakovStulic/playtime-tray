@@ -1,0 +1,7 @@
+[package]
+name = "playtime-tray"
+version = "0.1.0"
+edition = "2024"
+description = "A Linux system tray app for tracking Steam playtime"
+license = "MIT"
+publish = false
