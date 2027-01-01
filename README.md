@@ -15,7 +15,7 @@ From a Git checkout on x86-64, run the build as your normal user. It needs Git, 
 This creates a local [PKGBUILD](packaging/arch/PKGBUILD.in) and source archive under `target/arch`, builds the release binary, validates the launcher and runs the tests. The last line gives the package path. The build uses your system's makepkg compiler flags, which may target your specific CPU.
 
 1. Quit any running copy from the tray, or press **Ctrl+C** for the terminal watcher.
-2. Install the package with `sudo pacman -U target/arch/playtime-tray-0.1.4-1-x86_64.pkg.tar.zst`. Use the path printed by the build if it differs.
+2. Install the package with `sudo pacman -U target/arch/playtime-tray-0.1.5-1-x86_64.pkg.tar.zst`. Use the path printed by the build if it differs.
 3. **Switching from Cargo?** From the same checkout, run the following command once as your normal user. Substitute your old executable path if you used a different build.
 
    ```sh
@@ -48,7 +48,7 @@ The switch manages an [XDG autostart entry](https://specifications.freedesktop.o
 
 ### History
 
-Open **History** to see the last seven days, including today. Choose **30 days** for a longer rolling window. The period buttons stay in place as you scroll. The arrows beside the range move by a whole period. Select a day in the chart to see its games and saved limit. The dashed line follows changes to the limit. Only time beyond that day's limit appears in coral.
+Open **History** to see the last seven days, including today. Choose **30 days** for a longer rolling window. All tabs share one window size so switching tabs keeps the controls aligned with the pointer. The period buttons stay in place as you scroll. The arrows beside the range move by a whole period. Select a day in the chart to see its games and saved limit. The dashed line follows changes to the limit. Only time beyond that day's limit appears in coral.
 
 The daily average includes zero-play days from the first recorded day onward. A dash marks an earlier date. The **Active** count uses the same range. Days with no saved limit have no target line. History uses local records from this computer, including play observed in terminal mode.
 

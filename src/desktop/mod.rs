@@ -48,7 +48,7 @@ enum Message {
     History(history::Action),
     Drag,
     Hide(window::Id),
-    Screen(window::Id, Option<Size>),
+    WindowSize(window::Id, Size),
     Expand(AppId),
     Input(String),
     Lead(String),
@@ -328,6 +328,7 @@ impl Desktop {
         };
         Subscription::batch([
             window::close_requests().map(Message::Hide),
+            window::resize_events().map(|(id, size)| Message::WindowSize(id, size)),
             keyboard::listen()
                 .with(id)
                 .filter_map(|(id, event)| match event {
@@ -499,16 +500,9 @@ impl Desktop {
                 self.data
                     .refresh(self.data.date, &self.recorder, &mut self.names)?;
                 let was_open = self.window.is_some();
-                let mut task = present(&mut self.window);
-                if changed
-                    && was_open
-                    && let Some(id) = self.window
-                {
-                    task = Task::batch([
-                        task,
-                        window::monitor_size(id).map(move |size| Message::Screen(id, size)),
-                        scroll_to_top(),
-                    ]);
+                let task = present(&mut self.window);
+                if changed && was_open {
+                    return Ok(Task::batch([task, scroll_to_top()]));
                 }
                 return Ok(task);
             }
@@ -536,10 +530,8 @@ impl Desktop {
                     return Ok(window::drag(id));
                 }
             }
-            Message::Screen(id, screen) if self.window == Some(id) => {
-                let size = compact_size(screen.unwrap_or(Size::INFINITE), self.data.page);
+            Message::WindowSize(id, size) if self.window == Some(id) => {
                 self.data.narrow = size.width < 380.0;
-                return Ok(window::resize(id, size));
             }
             Message::Expand(id) => {
                 self.data.expanded = if self
@@ -601,21 +593,9 @@ impl Desktop {
     }
 }
 
-const SIZE: Size = Size::new(412.0, 512.0);
-
-const HISTORY_SIZE: Size = Size::new(412.0, 566.0);
-
-fn compact_size(screen: Size, page: Page) -> Size {
-    let desired = if page == Page::History {
-        HISTORY_SIZE
-    } else {
-        SIZE
-    };
-    Size::new(
-        desired.width.min((screen.width - 24.0).max(1.0)),
-        desired.height.min((screen.height - 84.0).max(1.0)),
-    )
-}
+// Keep one native surface size across tabs. On Wayland a programmatic
+// resize can stretch the old buffer without updating Iced's input coordinates.
+const SIZE: Size = Size::new(412.0, 566.0);
 
 fn present(window: &mut Option<window::Id>) -> Task<Message> {
     if let Some(id) = *window {
@@ -626,7 +606,7 @@ fn present(window: &mut Option<window::Id>) -> Task<Message> {
         position: window::Position::SpecificWith(|size, screen| {
             Point::new(
                 (screen.width - size.width - 16.0).max(0.0),
-                (screen.height - HISTORY_SIZE.height - 72.0).max(0.0),
+                (screen.height - size.height - 72.0).max(0.0),
             )
         }),
         decorations: false,
@@ -642,7 +622,7 @@ fn present(window: &mut Option<window::Id>) -> Task<Message> {
     settings.icon = window::icon::from_rgba(image, SIZE_PX, SIZE_PX).ok();
     let (id, open) = window::open(settings);
     *window = Some(id);
-    open.then(|id| window::monitor_size(id).map(move |size| Message::Screen(id, size)))
+    open.then(|id| window::size(id).map(move |size| Message::WindowSize(id, size)))
 }
 
 fn scroll_to_top() -> Task<Message> {

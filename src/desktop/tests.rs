@@ -45,9 +45,6 @@ fn repeated_activation_reuses_the_window_until_it_is_closed() {
     assert!(window.is_none());
     let _ = present(&mut window);
     assert_ne!(window, Some(first));
-    assert_eq!(compact_size(Size::new(1920., 1080.), Page::Today), SIZE);
-    let small = compact_size(Size::new(360., 480.), Page::History);
-    assert!(small.width <= 360. && small.height <= 480.);
 }
 
 #[test]
@@ -365,8 +362,6 @@ fn render_compact_views_and_click_controls() {
         }
         let bounds = if name.starts_with("small") {
             Size::new(322.0, 378.0)
-        } else if data.page == Page::History {
-            HISTORY_SIZE
         } else {
             SIZE
         };
@@ -788,10 +783,6 @@ fn history_shortcuts_navigate_periods_without_exceeding_recorded_dates() -> Resu
     assert!(state.by_game && state.expanded);
     app.send_at(0, Message::Show(Page::Today))?;
     assert!(app.data.history.is_none());
-    assert_eq!(
-        compact_size(Size::new(1920., 1080.), Page::History),
-        HISTORY_SIZE
-    );
     Ok(())
 }
 
@@ -1013,14 +1004,15 @@ fn exclusion_failure_leaves_the_desktop_running_and_allows_retry() -> Result<()>
 fn history_period_buttons_stay_put_and_accept_clicks_near_their_edges() -> Result<()> {
     use playtime_tray::storage::Period;
     let mut renderer = iced::futures::executor::block_on(preview_renderer("tiny-skia"));
-    let id = window::Id::unique();
-    for size in [HISTORY_SIZE, Size::new(322., 378.)] {
+    for size in [SIZE, Size::new(322., 378.)] {
         let (_dir, mut app, _delays) = desktop()?;
         // Only the 30-day range crosses New Year. The short window also scrolls.
         let now = 10 * 86400;
         app.send_at(now, Message::Scanned(Some(BTreeSet::new())))?;
         app.send_at(now, Message::Show(Page::History))?;
-        app.data.narrow = size.width < 380.;
+        let id = app.window.unwrap();
+        assert_eq!(app.send_at(now, Message::WindowSize(id, size))?, 0);
+        assert_eq!(app.data.narrow, size.width < 380.);
         let mut cache = Default::default();
         let mut original = None;
         for (i, offset) in [
@@ -1074,6 +1066,32 @@ fn history_period_buttons_stay_put_and_accept_clicks_near_their_edges() -> Resul
             cache = ui.into_cache();
             assert_eq!(app.send_at(now, messages.pop().unwrap())?, 1);
             assert_eq!(app.data.history.as_ref().unwrap().period, expected);
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn page_switches_do_not_resize_the_wayland_surface() -> Result<()> {
+    use iced::futures::{StreamExt, executor::block_on};
+    use iced_runtime::{Action, task, window::Action as WindowAction};
+
+    let (_dir, mut app, _delays) = desktop()?;
+    let _ = app.start_window(false);
+    for page in [Page::History, Page::Settings, Page::Today] {
+        let task = app.handle(Message::Show(page), || unreachable!())?;
+        if let Some(mut actions) = task::into_stream(task) {
+            while let Some(action) = block_on(actions.next()) {
+                // A monitor query on tab change used to initiate an asynchronous
+                // resize, stretching the old frame while retaining its hitboxes.
+                assert!(
+                    !matches!(
+                        action,
+                        Action::Window(WindowAction::Resize(..) | WindowAction::GetMonitorSize(..))
+                    ),
+                    "unexpected window sizing on {page:?}"
+                );
+            }
         }
     }
     Ok(())
