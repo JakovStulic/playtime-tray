@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=Playtime Tray
+Comment=Track Steam playtime and manage daily reminders
+Exec=/usr/bin/playtime-tray --tray
+Icon=playtime-tray
+Terminal=false
+StartupWMClass=playtime-tray
+Categories=Utility;
+Keywords=Steam;Games;Time;Reminders;

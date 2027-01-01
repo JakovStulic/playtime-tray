@@ -19,13 +19,13 @@ pub(super) struct Entry {
 }
 
 impl Entry {
-    pub fn discover() -> io::Result<Self> {
+    pub fn discover(binary: &Path) -> io::Result<Self> {
         let config = env::var_os("XDG_CONFIG_HOME")
             .map(PathBuf::from)
             .filter(|path| path.is_absolute())
             .or_else(|| env::home_dir().map(|home| home.join(".config")))
             .ok_or_else(|| io::Error::other("Cannot locate user configuration"))?;
-        Self::new(&config, &env::current_exe()?)
+        Self::new(&config, binary)
     }
 
     pub fn new(config: &Path, binary: &Path) -> io::Result<Self> {
@@ -52,6 +52,13 @@ impl Entry {
             }
             Ok(_) => Ok(Status::External),
         }
+    }
+
+    pub fn migrate_from(&self, previous: &Entry) -> io::Result<Status> {
+        if previous.status()? == Status::Enabled {
+            install(&self.path, &self.contents, Some(&previous.contents))?;
+        }
+        self.status()
     }
 
     pub fn set(&self, enable: bool) -> io::Result<Status> {
@@ -92,12 +99,40 @@ mod tests {
     }
 
     #[test]
+    fn migration_keeps_login_opt_in_and_only_retargets_the_selected_build() -> io::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let old = Entry::new(
+            dir.path(),
+            Path::new("/My Games/target/debug/playtime-tray"),
+        )?;
+        let other = Entry::new(dir.path(), Path::new("/another/playtime-tray"))?;
+        let installed = Entry::new(dir.path(), Path::new("/usr/bin/playtime-tray"))?;
+        assert_eq!(installed.migrate_from(&old)?, Status::Disabled);
+        assert!(!installed.path.exists());
+
+        old.set(true)?;
+        assert_eq!(installed.migrate_from(&other)?, Status::External);
+        assert_eq!(old.status()?, Status::Enabled);
+        for _ in 0..2 {
+            assert_eq!(installed.migrate_from(&old)?, Status::Enabled);
+            assert!(
+                fs::read_to_string(&installed.path)?
+                    .contains(r#"Exec="/usr/bin/playtime-tray" --tray --hidden"#)
+            );
+        }
+        assert_eq!(installed.set(false)?, Status::Disabled);
+        Ok(())
+    }
+
+    #[test]
     fn customized_entries_and_symlinks_are_preserved() -> io::Result<()> {
         let dir = tempfile::tempdir()?;
         let entry = Entry::new(dir.path(), Path::new("/bin/playtime-tray"))?;
         entry.set(true)?;
         let custom = format!("{}Hidden=true\n", entry.contents);
         fs::write(&entry.path, &custom)?;
+        let installed = Entry::new(dir.path(), Path::new("/usr/bin/playtime-tray"))?;
+        assert_eq!(installed.migrate_from(&entry)?, Status::External);
         for enable in [false, true] {
             assert_eq!(entry.set(enable)?, Status::External);
         }
@@ -107,6 +142,7 @@ mod tests {
         fs::write(&target, &entry.contents)?;
         symlink(&target, &entry.path)?;
         assert_eq!(entry.set(false)?, Status::External);
+        assert_eq!(installed.migrate_from(&entry)?, Status::External);
         assert!(entry.path.is_symlink());
         Ok(())
     }

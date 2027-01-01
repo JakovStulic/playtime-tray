@@ -4,13 +4,32 @@ A lightweight Linux system tray app for tracking Steam playtime.
 
 Playtime Tray tracks running games, shows playtime history and can remind you before and at your daily limit. The first desktop build targets KDE Plasma on CachyOS with Steam installed from the system packages.
 
-## Try the Plasma tray
+## Install on CachyOS or Arch Linux
 
-From the project directory in a Plasma session, stop any terminal watcher with **Ctrl+C** and run the following command. The first build may take a few minutes.
+From a Git checkout on x86-64, run the build as your normal user. It needs Git, `base-devel`, Rust with Cargo, GNU tar and `desktop-file-utils`. The first build downloads the locked Cargo dependencies. Later builds can run offline with `CARGO_NET_OFFLINE=true ./scripts/package.sh`.
 
 ```sh
-cargo run --locked -- --tray
+./scripts/package.sh
 ```
+
+This creates a local [PKGBUILD](packaging/arch/PKGBUILD.in) and source archive under `target/arch`, builds the release binary, validates the launcher and runs the tests. The last line gives the package path. The build uses your system's makepkg compiler flags, which may target your specific CPU.
+
+1. Quit any running copy from the tray, or press **Ctrl+C** for the terminal watcher.
+2. Install the package with `sudo pacman -U target/arch/playtime-tray-0.1.0-1-x86_64.pkg.tar.zst`. Use the path printed by the build if it differs.
+3. **Switching from Cargo?** From the same checkout, run the following command once as your normal user. Substitute your old executable path if you used a different build.
+
+   ```sh
+   /usr/bin/playtime-tray --migrate-from target/debug/playtime-tray
+   ```
+
+   This removes the matching hidden development launcher and its generated icon so Plasma can show the installed app. If **Start at login** was on for that build, it switches to the installed executable and stays hidden at login. Custom files, symlinks, launchers for other builds and the database are left alone.
+4. Open **Playtime Tray** from Plasma's application menu or run `playtime-tray --tray`. The app uses the same history and settings as the development build. You can now clean the Cargo build.
+
+To update, build again, quit the running app and install the new package. To uninstall, turn off **Start at login**, quit, then run `sudo pacman -R playtime-tray`. Pacman removes the application files and keeps your [local data](#storage-and-recovery) for future use.
+
+## Try the Plasma tray
+
+For development, stop any terminal watcher with **Ctrl+C** and run `cargo run --locked -- --tray` from the project directory in a Plasma session.
 
 Running `--tray` again reopens the existing window or brings it forward, preserving any edits in Settings. A hidden login launch never requests a window.
 
@@ -25,7 +44,7 @@ The window opens to **Today** if you have a saved daily limit. Otherwise it open
 
 Turn on **Settings → Start at login** to start tracking when you sign in to KDE Plasma. It defaults to off and saves immediately, even without a daily limit. The window stays closed until you click the tray icon. **Quit** stops tracking for this session. Turn the switch off to disable future launches.
 
-The switch manages an [XDG autostart entry](https://specifications.freedesktop.org/autostart/latest/) at `$XDG_CONFIG_HOME/autostart/playtime-tray.desktop` (normally `~/.config/autostart/playtime-tray.desktop`). It points to the current executable. If you run through Cargo, keep `target/debug/playtime-tray` in place. Turn the switch off before cleaning, moving or switching builds, then enable it from the new build. Manage custom entries, symlinks and entries pointing to another build in KDE's Autostart settings.
+The switch manages an [XDG autostart entry](https://specifications.freedesktop.org/autostart/latest/) at `$XDG_CONFIG_HOME/autostart/playtime-tray.desktop` (normally `~/.config/autostart/playtime-tray.desktop`). It points to the current executable. If you run through Cargo, keep `target/debug/playtime-tray` in place. Use the [migration command](#install-on-cachyos-or-arch-linux) when switching to the package. For other moves, turn the switch off first, then enable it from the new build. Manage custom entries, symlinks and entries pointing to another build in KDE's Autostart settings.
 
 ### History
 
@@ -76,6 +95,8 @@ On the next tray launch, Playtime Tray updates its previous generated entry for 
 The default renderer supports transparent, rounded corners. The software fallback uses square corners to avoid black patches on Wayland. To force the fallback, run `ICED_BACKEND=tiny-skia cargo run --locked -- --tray`.
 
 ## Terminal mode
+
+For the installed application, replace `cargo run --locked --` with `playtime-tray` in the commands below. Run `playtime-tray` alone for terminal mode or `playtime-tray --version` to check the installed version.
 
 The terminal watcher runs without a window, tray icon or reminders. To switch to the desktop, press **Ctrl+C** to save and quit, then run `cargo run --locked -- --tray`. Both modes share the same data and only one watcher can run at a time. If you use `--limit` to set a target no longer than your advance warning, the watcher disables that warning. You can re-enable it in Settings.
 

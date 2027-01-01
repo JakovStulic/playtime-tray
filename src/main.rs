@@ -11,13 +11,16 @@ use std::num::NonZeroU32;
 use std::process::ExitCode;
 use std::time::Duration;
 
-const HELP: &str = "Usage: playtime-tray [--tray [--hidden] | --limit MINUTES | --today | --once]
+const HELP: &str =
+    "Usage: playtime-tray [--tray [--hidden] | --limit MINUTES | --today | --once | --version]
+       playtime-tray --migrate-from PATH
   No arguments     Track Steam playtime in the terminal without a tray icon
   --tray           Open the Plasma tray and window
   --tray --hidden  Start tracking in the tray without opening the window
   --limit MINUTES  Set the daily target and start the terminal watcher
   --today          Show today's last saved totals
-  --once           List running games without accessing history";
+  --once           List running games without accessing history
+  --migrate-from PATH  Switch generated launchers from a Cargo executable to the installed app";
 
 fn main() -> ExitCode {
     let args: Vec<_> = std::env::args_os().skip(1).collect();
@@ -25,6 +28,9 @@ fn main() -> ExitCode {
         [] => watch(None),
         [arg] if arg == "--tray" => desktop::run(false),
         [arg, mode] if arg == "--tray" && mode == "--hidden" => desktop::run(true),
+        [flag, path] if flag == "--migrate-from" => {
+            desktop::migrate_from(std::path::Path::new(path))
+        }
         [flag, value] if flag == "--limit" => {
             let Some(limit) = value.to_str().and_then(|v| v.parse::<NonZeroU32>().ok()) else {
                 eprintln!("The daily target must be a positive whole number of minutes.");
@@ -34,6 +40,10 @@ fn main() -> ExitCode {
         }
         [arg] if arg == "--today" => today(),
         [arg] if arg == "--once" => snapshot(),
+        [arg] if arg == "-V" || arg == "--version" => {
+            println!("playtime-tray {}", env!("CARGO_PKG_VERSION"));
+            return ExitCode::SUCCESS;
+        }
         [arg] if arg == "-h" || arg == "--help" => {
             println!("{HELP}");
             return ExitCode::SUCCESS;

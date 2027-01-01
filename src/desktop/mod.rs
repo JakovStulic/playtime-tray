@@ -9,6 +9,8 @@ mod settings;
 mod tray;
 mod view;
 
+pub(crate) use registration::migrate_from;
+
 use crate::linux;
 use iced::futures::channel::mpsc::{self, UnboundedSender};
 use iced::{Element, Point, Size, Subscription, Task, Theme, keyboard, window};
@@ -218,7 +220,7 @@ pub fn run(hidden: bool) -> Result<()> {
     }
     println!("Close the window to keep tracking. Choose Quit or press Ctrl+C to save and stop.");
     let mut state = Desktop {
-        login: autostart::Entry::discover(),
+        login: std::env::current_exe().and_then(|path| autostart::Entry::discover(&path)),
         data,
         recorder,
         names,
