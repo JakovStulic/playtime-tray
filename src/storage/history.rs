@@ -1,4 +1,4 @@
-//! Calendar windows over the recorder's saved daily totals and game segments.
+//! Rolling windows over the recorder's saved daily totals and game segments.
 use super::{Recorder, Result, duration};
 use crate::{
     steam::{AppId, GameNames},
@@ -12,15 +12,13 @@ pub enum Period {
     #[default]
     Week,
     ThirtyDays,
-    Month,
 }
 
 impl Period {
-    pub fn days_ending(self, end: Date) -> i32 {
+    pub fn days(self) -> i32 {
         match self {
             Self::Week => 7,
             Self::ThirtyDays => 30,
-            Self::Month => i32::from(end.day()),
         }
     }
 }
@@ -85,7 +83,7 @@ impl History {
 impl Recorder {
     /// Read one inclusive window without creating rows for dates the app was closed.
     pub fn history(&self, end: Date, period: Period, names: &mut GameNames) -> Result<History> {
-        let start = end.checked_sub(Span::new().days(period.days_ending(end) - 1))?;
+        let start = end.checked_sub(Span::new().days(period.days() - 1))?;
         let first = self
             .db
             .query_row("SELECT min(local_day) FROM days", [], |row| {
@@ -93,7 +91,7 @@ impl Recorder {
             })?;
         let first_tracked = first.parse()?;
         let mut calendar = BTreeMap::new();
-        for offset in 0..period.days_ending(end) {
+        for offset in 0..period.days() {
             calendar.insert(start.checked_add(Span::new().days(offset))?, Day::default());
         }
 

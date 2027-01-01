@@ -77,14 +77,11 @@ fn sample_history(period: playtime_tray::storage::Period) -> Dashboard {
         tracking::Day,
     };
     let mut data = data();
-    if period == playtime_tray::storage::Period::Month {
-        data.date = jiff::civil::date(2026, 12, 31);
-    }
     let mut days = Vec::new();
-    for i in 0..period.days_ending(data.date) {
+    for i in 0..period.days() {
         let date = data
             .date
-            .checked_sub(jiff::Span::new().days(period.days_ending(data.date) - 1 - i))
+            .checked_sub(jiff::Span::new().days(period.days() - 1 - i))
             .unwrap();
         let minutes = [85, 0, 133, 60, 110, 165, 74][i as usize % 7];
         let mut play = Day {
@@ -221,8 +218,7 @@ fn render_compact_views_and_click_controls() {
         "small",
         "history",
         "shares",
-        "month",
-        "calendar",
+        "thirty-days",
         "small-history",
         "first-day",
         "single-game",
@@ -256,8 +252,7 @@ fn render_compact_views_and_click_controls() {
             }
             "history" => data = sample_history(playtime_tray::storage::Period::Week),
             "shares" => data.history.as_mut().unwrap().by_game = true,
-            "calendar" => data = sample_history(playtime_tray::storage::Period::Month),
-            "month" => data = sample_history(playtime_tray::storage::Period::ThirtyDays),
+            "thirty-days" => data = sample_history(playtime_tray::storage::Period::ThirtyDays),
             "first-day" => {
                 let (_dir, mut app, _delays) = desktop().unwrap();
                 app.send_at(0, Message::Show(Page::History)).unwrap();
@@ -393,12 +388,12 @@ fn render_compact_views_and_click_controls() {
             }
         }
         assert_eq!(pixel(18, 18)[3], 255);
-        // Switch from game shares to the month and then to an empty day
+        // Switch from game shares to 30 days and then to an empty day
         // using the same renderer. No chart should bleed into the next page.
         if name == "shares" {
             assert_eq!(pixel(120, 460), [90, 227, 189, 255]);
         }
-        if name == "month" || name == "first-day" {
+        if name == "thirty-days" || name == "first-day" {
             assert_eq!(pixel(120, 460), [26, 33, 48, 255]);
         }
         assert!(
@@ -422,7 +417,7 @@ fn render_compact_views_and_click_controls() {
             "today"
                 | "settings"
                 | "history"
-                | "calendar"
+                | "thirty-days"
                 | "many-games"
                 | "exclusions"
                 | "manual-id"
@@ -455,10 +450,9 @@ fn render_compact_views_and_click_controls() {
                     label("Settings"),
                     label("×"),
                 ],
-                "calendar" => vec![Point::new(67., 260.), Point::new(targets.right - 5., 260.)],
+                "thirty-days" => vec![Point::new(67., 260.), Point::new(targets.right - 5., 260.)],
                 "history" => vec![
                     label("30 days"),
-                    label("Month"),
                     label("❮"),
                     Point::new(130., 270.),
                     label("By game"),
@@ -507,10 +501,10 @@ fn render_compact_views_and_click_controls() {
                             ]
                         )
                         | (
-                            "calendar",
+                            "thirty-days",
                             [
                                 Message::History(history::Action::Select(0)),
-                                Message::History(history::Action::Select(30))
+                                Message::History(history::Action::Select(29))
                             ]
                         )
                         | (
@@ -531,9 +525,6 @@ fn render_compact_views_and_click_controls() {
                             [
                                 Message::History(history::Action::Period(
                                     playtime_tray::storage::Period::ThirtyDays
-                                )),
-                                Message::History(history::Action::Period(
-                                    playtime_tray::storage::Period::Month
                                 )),
                                 Message::History(history::Action::Previous),
                                 Message::History(history::Action::Select(1)),
@@ -811,44 +802,28 @@ fn history_handles_overlap_and_preserves_a_selection_during_live_updates() -> Re
 }
 
 #[test]
-fn calendar_pages_include_the_first_and_last_day_and_stop_at_today() -> Result<()> {
+fn thirty_day_pages_cross_leap_day_without_gaps() -> Result<()> {
     use history::Action;
     use jiff::civil::date;
-    let (dir, mut app, _delays) = desktop()?;
-    rusqlite::Connection::open(dir.path().join("playtime.sqlite3"))?.execute_batch(
-        "INSERT INTO days (local_day,total_ns) VALUES ('2024-01-01',60000000000), ('2024-02-01',120000000000), ('2024-02-29',180000000000);"
-    )?;
+    use playtime_tray::storage::Period;
+    let dir = tempfile::tempdir()?;
     let today = date(2024, 3, 8);
     let mut names = GameNames::default();
-    let mut state = sample_history(playtime_tray::storage::Period::Week)
-        .history
-        .unwrap();
-    let month = Action::from_key(keyboard::Key::Character("m".into())).unwrap();
-    let mut navigate =
-        |state: &mut history::State, action| state.update(action, &app.recorder, &mut names, today);
-    navigate(&mut state, month)?;
-    assert_eq!(state.window.days.len(), 8);
-    assert_eq!(state.end(), today);
-    navigate(&mut state, Action::Previous)?;
-    assert_eq!(state.window.days[0].date, date(2024, 2, 1));
-    assert_eq!(state.end(), date(2024, 2, 29));
-    assert_eq!(state.totals.total, Duration::from_secs(300));
-    navigate(&mut state, Action::Previous)?;
-    assert_eq!(state.window.days.len(), 31);
+    let recorder = Recorder::open(dir.path(), today, None, &mut names)?;
+    rusqlite::Connection::open(dir.path().join("playtime.sqlite3"))?.execute_batch(
+        "INSERT INTO days (local_day,total_ns) VALUES ('2024-02-01',120000000000), ('2024-02-29',180000000000);"
+    )?;
+    let window = recorder.history(today, Period::ThirtyDays, &mut names)?;
+    let mut state = history::State::new(Period::ThirtyDays, window, &mut names);
+    assert_eq!(state.window.days[0].date, date(2024, 2, 8));
+    assert_eq!(state.totals.total, Duration::from_secs(180));
+    state.update(Action::Previous, &recorder, &mut names, today)?;
+    assert_eq!(state.end(), date(2024, 2, 7));
+    assert_eq!(state.totals.total, Duration::from_secs(120));
     assert!(!state.has_previous());
-    navigate(&mut state, Action::Next)?;
-    assert_eq!(state.end(), date(2024, 2, 29));
-    navigate(&mut state, Action::Next)?;
+    state.update(Action::Next, &recorder, &mut names, today)?;
+    assert_eq!(state.window.days[0].date, date(2024, 2, 8));
     assert_eq!(state.end(), today);
-    app.send_at(0, Message::Show(Page::History))?;
-    app.send_at(0, Message::History(month))?;
-    app.send_at(0, Message::History(Action::Select(0)))?;
-    let history = app.data.history.as_ref().unwrap();
-    assert_eq!(
-        history.window.days[history.selected].date,
-        date(2026, 12, 1)
-    );
-    assert_eq!(history.end(), date(2026, 12, 31));
     Ok(())
 }
 

@@ -29,10 +29,7 @@ fn navigation(data: &Dashboard, state: &State) -> Element<'static, Message> {
     let start = state.window.days[0].date;
     let end = state.end();
     let show_year = start.year() != data.date.year();
-    let month = state.period == Period::Month;
-    let range = if month {
-        end.strftime("%b %Y").to_string()
-    } else if start.month() == end.month() && !show_year {
+    let range = if start.month() == end.month() && !show_year {
         format!("{} – {}", start.day(), end.strftime("%-d %b"))
     } else {
         let fmt = if show_year { "%-d %b %Y" } else { "%-d %b" };
@@ -50,13 +47,12 @@ fn navigation(data: &Dashboard, state: &State) -> Element<'static, Message> {
             state.period == Period::ThirtyDays,
             Some(Action::Period(Period::ThirtyDays))
         ),
-        control("Month", month, Some(Action::Period(Period::Month))),
         control("❮", false, state.has_previous().then_some(Action::Previous)),
         control("❯", false, (end < data.date).then_some(Action::Next)),
     ]
     .spacing(3)
     .align_y(Center);
-    if data.narrow || (!month && (show_year || start.month() != end.month())) {
+    if data.narrow || show_year {
         column![range, controls].spacing(5).into()
     } else {
         row![range, space::horizontal(), controls]

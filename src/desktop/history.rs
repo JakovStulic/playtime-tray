@@ -25,7 +25,6 @@ impl Action {
             Key::Named(Named::PageDown) => Some(Self::Next),
             Key::Character("7") => Some(Self::Period(Period::Week)),
             Key::Character("3") => Some(Self::Period(Period::ThirtyDays)),
-            Key::Character("m") => Some(Self::Period(Period::Month)),
             Key::Character("g") => Some(Self::ToggleGames),
             Key::Character("a") => Some(Self::ToggleOther),
             _ => None,
@@ -136,12 +135,9 @@ impl State {
                 )?;
             }
             Action::Next if self.end() < today => {
-                let end = match self.period {
-                    Period::Month => self.end().tomorrow()?.last_of_month(),
-                    period => self
-                        .end()
-                        .checked_add(Span::new().days(period.days_ending(self.end())))?,
-                };
+                let end = self
+                    .end()
+                    .checked_add(Span::new().days(self.period.days()))?;
                 self.load(recorder, names, self.period, end.min(today))?;
             }
             Action::Select(index) if index < self.window.days.len() => {
