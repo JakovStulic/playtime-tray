@@ -1,5 +1,5 @@
 //! Daily alerts are based on newly observed play, never on a settings edit.
-use super::{Recorder, Result};
+use super::{Date, Day, Recorder, Result};
 use crate::steam::{AppId, GameNames};
 use crate::tracking::Sample;
 use rusqlite::{Connection, OptionalExtension, params};
@@ -53,6 +53,10 @@ impl Reminders {
         )
     }
 
+    pub(super) fn for_day(self, day: &Day, before: u64) -> Option<Alert> {
+        self.crossing(day.limit_minutes?, before, day.total.as_secs() / 60)
+    }
+
     fn crossing(self, limit: u32, before: u64, after: u64) -> Option<Alert> {
         let target = u64::from(limit);
         if after >= target {
@@ -70,14 +74,7 @@ impl Recorder {
         self.reminders
     }
 
-    /// The terminal watcher uses observe directly and never consumes alerts.
-    pub fn observe_with_alerts(
-        &mut self,
-        now: Sample,
-        active: &BTreeSet<AppId>,
-        names: &mut GameNames,
-    ) -> Result<Option<Alert>> {
-        let today = now.local.date();
+    pub(super) fn minutes_before(&self, today: Date) -> Result<u64> {
         let before = if today == self.date {
             self.minutes(today)
         } else {
@@ -93,24 +90,39 @@ impl Recorder {
                 .as_secs()
                 / 60
         };
-        self.observe(now, active, names)?;
-        let Some(limit) = self.day(today).and_then(|day| day.limit_minutes) else {
-            return Ok(None);
-        };
-        let Some(alert) = self.reminders.crossing(limit, before, self.minutes(today)) else {
-            return Ok(None);
-        };
-        let kind = match alert {
-            Alert::Warning { .. } => "warning",
-            Alert::Limit => "limit",
-        };
-        // Claim the attempt before handing it to the desktop. An ambiguous
-        // reply or a restart must not produce a second popup.
-        let inserted = self.db.execute(
-            "INSERT INTO daily_alerts(local_day, kind) VALUES (?1, ?2)
-             ON CONFLICT(local_day, kind) DO NOTHING",
-            params![today.to_string(), kind],
-        )?;
-        Ok((inserted == 1).then_some(alert))
+        Ok(before)
     }
+
+    /// The terminal watcher uses observe directly and never consumes alerts.
+    pub fn observe_with_alerts(
+        &mut self,
+        now: Sample,
+        active: &BTreeSet<AppId>,
+        names: &mut GameNames,
+    ) -> Result<Option<Alert>> {
+        let today = now.local.date();
+        let before = self.minutes_before(today)?;
+        self.observe(now, active, names)?;
+        // A date change or a preferences edit clears the suspended alert.
+        let deferred = self.deferred_alert.take();
+        let day = self.day(today).ok_or("Missing current day")?;
+        let alert = self.reminders.for_day(day, before).or(deferred);
+        claim(&self.db, today, alert)
+    }
+}
+
+pub(super) fn claim(db: &Connection, today: Date, alert: Option<Alert>) -> Result<Option<Alert>> {
+    let Some(alert) = alert else { return Ok(None) };
+    let kind = match alert {
+        Alert::Warning { .. } => "warning",
+        Alert::Limit => "limit",
+    };
+    // Claim the attempt before handing it to the desktop. An ambiguous
+    // reply or a restart must not produce a second popup.
+    let inserted = db.execute(
+        "INSERT INTO daily_alerts(local_day, kind) VALUES (?1, ?2)
+             ON CONFLICT(local_day, kind) DO NOTHING",
+        params![today.to_string(), kind],
+    )?;
+    Ok((inserted == 1).then_some(alert))
 }

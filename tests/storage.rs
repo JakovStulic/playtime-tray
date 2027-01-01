@@ -176,8 +176,7 @@ fn suspend_splits_utc_segments_and_scan_failures_do_not_bridge_gaps() {
     };
     scan(&mut r, resumed(10), &[A]);
     scan(&mut r, resumed(15), &[A]);
-    r.pause(resumed(16).local.timestamp(), &mut GameNames::default())
-        .unwrap();
+    r.pause(resumed(16), &mut GameNames::default()).unwrap();
     scan(&mut r, resumed(45), &[A]);
     let changes = scan(&mut r, resumed(50), &[]);
     assert_eq!(changes, [Change::Stopped(A, seconds(20))]);
@@ -676,4 +675,108 @@ fn upgrade_v2_and_exclude_before_first_launch_without_creating_game_history() {
     r.set_excluded(at(130), A, false, &mut names).unwrap();
     drop(r);
     assert!(open(dir.path()).excluded().is_empty());
+}
+
+#[test]
+fn failed_exclusion_keeps_recording_and_can_be_retried() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut r = open(dir.path());
+    let mut names = GameNames::default();
+    configure(&mut r, 0, 2, 1, true);
+    scan(&mut r, at(0), &[A, B]);
+    scan(&mut r, at(40), &[A, B]);
+    let db = db(dir.path());
+    for trigger in [
+        "UPDATE OF elapsed_ns ON segments",
+        "INSERT ON daily_alerts",
+        "INSERT ON excluded_apps",
+    ] {
+        db.execute_batch(&format!(
+            "CREATE TRIGGER fail BEFORE {trigger}
+            BEGIN SELECT RAISE(ABORT, 'simulated failure'); END;"
+        ))
+        .unwrap();
+        assert!(r.set_excluded(at(60), A, true, &mut names).is_err());
+        assert!(r.excluded().is_empty());
+        assert_eq!(r.active(), &BTreeSet::from([A, B]));
+        assert_eq!(r.day(start().date()).unwrap().total, seconds(40));
+        assert_eq!(saved(dir.path(), start().date()).total, Duration::ZERO);
+        for table in ["excluded_apps", "daily_alerts"] {
+            assert_eq!(
+                db.query_row(&format!("SELECT count(*) FROM {table}"), [], |row| row
+                    .get::<_, i64>(0))
+                    .unwrap(),
+                0
+            );
+        }
+        db.execute_batch("DROP TRIGGER fail").unwrap();
+    }
+    assert_eq!(
+        r.set_excluded(at(61), A, true, &mut names).unwrap(),
+        Some(Alert::Warning { minutes_left: 1 })
+    );
+    scan(&mut r, at(76), &[]);
+    drop(r);
+    let r = open(dir.path());
+    assert_eq!(r.excluded(), &BTreeSet::from([A]));
+    let day = r.day(start().date()).unwrap();
+    assert_eq!(day.total, seconds(76));
+    assert_eq!(day.games[&A], seconds(61));
+    assert_eq!(day.games[&B], seconds(76));
+}
+
+#[test]
+fn suspend_defers_threshold_until_same_day_resume_only_once() {
+    for (limit, expected) in [(1, Alert::Limit), (2, Alert::Warning { minutes_left: 1 })] {
+        let dir = tempfile::tempdir().unwrap();
+        let mut r = open(dir.path());
+        let mut names = GameNames::default();
+        configure(&mut r, 0, limit, limit - 1, true);
+        assert_eq!(playing(&mut r, 0), None);
+        assert_eq!(playing(&mut r, 59), None);
+        r.suspend(at(60), &mut names).unwrap();
+        assert_eq!(saved(dir.path(), start().date()).total, seconds(60));
+        r.pause(at(60), &mut names).unwrap();
+        let wake = Sample {
+            monotonic: seconds(60),
+            local: at(90).local,
+        };
+        assert_eq!(
+            r.observe_with_alerts(wake, &BTreeSet::from([A, B]), &mut names)
+                .unwrap(),
+            Some(expected)
+        );
+        let next = Sample {
+            monotonic: seconds(61),
+            local: at(91).local,
+        };
+        assert_eq!(
+            r.observe_with_alerts(next, &BTreeSet::from([A, B]), &mut names)
+                .unwrap(),
+            None
+        );
+        assert_eq!(r.day(start().date()).unwrap().total, seconds(61));
+    }
+}
+
+#[test]
+fn suspend_discards_yesterdays_alert_and_does_not_consume_todays() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut r = open(dir.path());
+    configure(&mut r, 0, 1, 0, true);
+    assert_eq!(playing(&mut r, 0), None);
+    r.suspend(at(60), &mut GameNames::default()).unwrap();
+    assert_eq!(playing(&mut r, 301), None);
+    assert_eq!(playing(&mut r, 361), Some(Alert::Limit));
+}
+
+#[test]
+fn disabling_alerts_before_the_first_wake_scan_cancels_the_pending_limit() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut r = open(dir.path());
+    configure(&mut r, 0, 1, 0, true);
+    assert_eq!(playing(&mut r, 0), None);
+    r.suspend(at(60), &mut GameNames::default()).unwrap();
+    configure(&mut r, 61, 1, 0, false);
+    assert_eq!(playing(&mut r, 62), None);
 }

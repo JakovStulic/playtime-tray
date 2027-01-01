@@ -211,6 +211,7 @@ fn render_compact_views_and_click_controls() {
         "settings",
         "login-enabled",
         "login-external",
+        "notification-failure",
         "invalid",
         "small-settings",
         "short",
@@ -244,10 +245,15 @@ fn render_compact_views_and_click_controls() {
                         (data.games[0].id, data.games[0].name.clone()),
                     ],
                     query: String::new(),
+                    save_failed: false,
                 });
             }
             "manual-id" => data.apps.as_mut().unwrap().query = "12345".into(),
-            "small-exclusions" => data.apps.as_mut().unwrap().query = "launcher".into(),
+            "small-exclusions" => {
+                let apps = data.apps.as_mut().unwrap();
+                apps.query = "launcher".into();
+                apps.save_failed = true;
+            }
             "history" => data = sample_history(playtime_tray::storage::Period::Week),
             "shares" => data.history.as_mut().unwrap().by_game = true,
             "calendar" => data = sample_history(playtime_tray::storage::Period::Month),
@@ -303,14 +309,21 @@ fn render_compact_views_and_click_controls() {
             "settings" => data.page = Page::Settings,
             "login-enabled" => data.login = autostart::Status::Enabled,
             "login-external" => data.login = autostart::Status::External,
+            "notification-failure" => {
+                data.login = autostart::Status::Disabled;
+                data.test_delivery = Delivery::Sent;
+                data.daily_failure = Some(Alert::Limit);
+            }
             "invalid" => {
+                data.test_delivery = Delivery::Idle;
+                data.daily_failure = None;
                 data.login = autostart::Status::Disabled;
                 data.form.limit = "3".into();
             }
             "small-settings" => {
                 data.form.lead = "1".into();
                 data.form.sound = true;
-                data.delivery = Delivery::Sent;
+                data.test_delivery = Delivery::Sent;
             }
             "short" => {
                 data.page = Page::Today;
@@ -555,10 +568,12 @@ impl PanelControl for Panel {
     fn stop(&self) {}
 }
 
+const TEST_DATE: Date = jiff::civil::date(2026, 12, 31);
+
 fn desktop() -> Result<(tempfile::TempDir, Desktop, sync::Receiver<Duration>)> {
     let dir = tempfile::tempdir()?;
     let mut names = GameNames::default();
-    let date = jiff::civil::date(2026, 12, 31);
+    let date = TEST_DATE;
     let recorder = Recorder::open(dir.path(), date, None, &mut names)?;
     let data = Dashboard::new(date, Progress::default());
     let (events, _inbox) = mpsc::unbounded();
@@ -578,7 +593,7 @@ fn desktop() -> Result<(tempfile::TempDir, Desktop, sync::Receiver<Duration>)> {
 impl Desktop {
     // Count scheduled tasks without running them on the real desktop.
     fn send_at(&mut self, seconds: u64, message: Message) -> Result<usize> {
-        let start = self.data.date.at(12, 0, 0, 0).in_tz("Europe/Zagreb")?;
+        let start = TEST_DATE.at(12, 0, 0, 0).in_tz("Europe/Zagreb")?;
         let monotonic = Duration::from_secs(seconds);
         let task = self.handle(message, || {
             Ok(Sample {
@@ -605,10 +620,10 @@ fn settings_validate_and_schedule_reminders_even_with_the_window_closed() -> Res
     assert_eq!(app.send_at(0, Message::TestNotification)?, 1);
     assert_eq!(app.send_at(0, Message::TestNotification)?, 0);
     app.send_at(0, Message::Delivered(Notice::Test, Err("offline".into())))?;
-    assert_eq!(app.data.delivery, Delivery::Failed);
+    assert_eq!(app.data.test_delivery, Delivery::Failed);
     assert_eq!(app.send_at(0, Message::TestNotification)?, 1);
     app.send_at(0, Message::Delivered(Notice::Test, Ok(())))?;
-    assert_eq!(app.data.delivery, Delivery::Sent);
+    assert_eq!(app.data.test_delivery, Delivery::Sent);
     assert!(!app.recorder.reminders().sound);
     app.send_at(0, Message::Save)?;
     assert_eq!(app.data.page, Page::Today);
@@ -624,7 +639,7 @@ fn settings_validate_and_schedule_reminders_even_with_the_window_closed() -> Res
     assert!(app.window.is_none());
     app.send_at(180, Message::Show(Page::Settings))?;
     assert_eq!(app.data.form.lead, "1");
-    assert_eq!(app.data.delivery, Delivery::Idle);
+    assert_eq!(app.data.test_delivery, Delivery::Idle);
     app.send_at(180, Message::Warn(false))?;
     app.send_at(180, Message::AtLimit(false))?;
     app.send_at(180, Message::Save)?;
@@ -920,5 +935,82 @@ fn menu_activation_reopens_today_and_preserves_a_visible_draft() -> Result<()> {
     app.send_at(1, Message::Activate)?;
     assert_eq!(app.data.page, Page::Today);
     assert_ne!(app.window.unwrap(), first);
+    Ok(())
+}
+
+#[test]
+fn failed_scan_rolls_today_and_history_forward_without_counting_the_gap() -> Result<()> {
+    let (dir, mut app, _delays) = desktop()?;
+    let yesterday = app.data.date;
+    let today = yesterday.tomorrow()?;
+    let running = Message::Scanned(Some(BTreeSet::from([AppId::new(440).unwrap()])));
+    app.send_at(0, running.clone())?;
+    app.send_at(90, running.clone())?;
+    app.send_at(90, Message::Show(Page::History))?;
+    app.send_at(43202, Message::Scanned(None))?;
+    assert!(app.data.paused);
+    assert_eq!(app.data.date, today);
+    assert!(app.data.progress.played.is_zero());
+    assert!(app.data.games.is_empty());
+    assert_eq!(app.data.history.as_ref().unwrap().end(), today);
+    assert_eq!(
+        playtime_tray::storage::saved_day(dir.path(), yesterday, &mut app.names)?.total,
+        Duration::from_secs(90)
+    );
+    app.send_at(43203, Message::Scanned(None))?;
+    app.send_at(43204, running)?;
+    assert!(!app.data.paused);
+    app.send_at(43214, Message::Scanned(Some(BTreeSet::new())))?;
+    assert_eq!(app.data.progress.played, Duration::from_secs(10));
+    Ok(())
+}
+
+#[test]
+fn test_notification_cannot_hide_a_daily_failure() -> Result<()> {
+    let (_dir, mut app, _delays) = desktop()?;
+    let daily = Notice::Daily(Alert::Limit);
+    app.send_at(0, Message::TestNotification)?;
+    app.send_at(0, Message::Delivered(daily, Err("offline".into())))?;
+    assert_eq!(app.data.test_delivery, Delivery::Testing);
+    assert_eq!(app.data.daily_failure, Some(Alert::Limit));
+    app.send_at(0, Message::Delivered(Notice::Test, Ok(())))?;
+    assert_eq!(app.data.test_delivery, Delivery::Sent);
+    assert_eq!(app.data.daily_failure, Some(Alert::Limit));
+
+    app.send_at(0, Message::TestNotification)?;
+    app.send_at(0, Message::Delivered(Notice::Test, Err("offline".into())))?;
+    app.send_at(0, Message::Delivered(daily, Ok(())))?;
+    assert_eq!(app.data.test_delivery, Delivery::Failed);
+    assert_eq!(app.data.daily_failure, None);
+    app.send_at(0, Message::Delivered(daily, Err("offline".into())))?;
+    app.send_at(43200, Message::Scanned(None))?;
+    assert_eq!(app.data.daily_failure, None);
+    Ok(())
+}
+
+#[test]
+fn exclusion_failure_leaves_the_desktop_running_and_allows_retry() -> Result<()> {
+    let (dir, mut app, _delays) = desktop()?;
+    let id = AppId::new(440).unwrap();
+    let running = Message::Scanned(Some(BTreeSet::from([id])));
+    app.send_at(0, running.clone())?;
+    app.send_at(0, Message::Show(Page::Settings))?;
+    app.send_at(0, Message::ManageApps)?;
+    let db = rusqlite::Connection::open(dir.path().join("playtime.sqlite3"))?;
+    db.execute_batch(
+        "CREATE TRIGGER fail BEFORE INSERT ON excluded_apps
+        BEGIN SELECT RAISE(ABORT, 'simulated failure'); END;",
+    )?;
+    app.send_at(10, Message::SetExcluded(id, true))?;
+    assert!(app.data.apps.as_ref().unwrap().save_failed);
+    assert!(app.data.games[0].running);
+    assert!(!app.data.excluded.contains(&id));
+    app.send_at(15, running)?;
+    db.execute_batch("DROP TRIGGER fail")?;
+    app.send_at(20, Message::SetExcluded(id, true))?;
+    assert!(!app.data.apps.as_ref().unwrap().save_failed);
+    assert!(app.data.excluded.contains(&id));
+    assert!(!app.data.games[0].running);
+    assert_eq!(app.data.progress.played, Duration::from_secs(20));
     Ok(())
 }

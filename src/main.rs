@@ -139,7 +139,7 @@ fn watch(limit: Option<NonZeroU32>) -> Result<(), Box<dyn Error>> {
                 initial = false;
             }
             Err(error) => {
-                tracker.pause(now.local.timestamp(), &mut names)?;
+                tracker.pause(now, &mut names)?;
                 if !unavailable {
                     eprintln!("[{elapsed}s] Timing paused. Process scan failed ({error}).");
                     unavailable = true;

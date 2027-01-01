@@ -156,6 +156,7 @@ pub struct Session {
 pub struct Recorder {
     db: Connection,
     reminders: Reminders,
+    deferred_alert: Option<Alert>,
     excluded: BTreeSet<AppId>,
     _lock: File,
     tracker: Tracker,
@@ -204,6 +205,7 @@ impl Recorder {
         Ok(Self {
             db,
             reminders,
+            deferred_alert: None,
             excluded,
             _lock: lock,
             tracker,
@@ -252,19 +254,47 @@ impl Recorder {
         if self.excluded.contains(&id) == exclude {
             return Ok(None);
         }
-        if exclude {
-            self.db
-                .execute("INSERT INTO excluded_apps VALUES (?1)", [id.get()])?;
-            self.excluded.insert(id);
-            if self.recording.contains(&id) {
-                return self.observe_with_alerts(now, &self.recording.clone(), names);
-            }
-        } else {
+        if !exclude {
             self.db
                 .execute("DELETE FROM excluded_apps WHERE app_id=?1", [id.get()])?;
             self.excluded.remove(&id);
+            return Ok(None);
         }
-        Ok(None)
+
+        let insert =
+            |db: &Connection| db.execute("INSERT INTO excluded_apps VALUES (?1)", [id.get()]);
+        let alert = if self.recording.contains(&id) {
+            let today = now.local.date();
+            let at = now.local.timestamp();
+            let before = self.minutes_before(today)?;
+            let reminders = self.reminders;
+            let mut active = self.recording.clone();
+            active.remove(&id);
+
+            // Only a live exclusion needs a rollback snapshot. Keep the clock and
+            // pending playtime intact so a failed edit can be retried safely.
+            let previous = (self.tracker.clone(), self.pending.clone());
+            let result = self.advance(now).and_then(|split| {
+                self.checkpoint_with(today, at, &active, split, names, |db, day| {
+                    insert(db)?;
+                    reminders::claim(db, today, reminders.for_day(day, before))
+                })
+            });
+            let alert = match result {
+                Ok(alert) => alert,
+                Err(error) => {
+                    (self.tracker, self.pending) = previous;
+                    return Err(error);
+                }
+            };
+            self.tracker.set_active(&active);
+            alert
+        } else {
+            insert(&self.db)?;
+            None
+        };
+        self.excluded.insert(id);
+        Ok(alert)
     }
 
     pub fn sessions(&self, date: Date, id: AppId) -> Result<Vec<Session>> {
@@ -314,6 +344,7 @@ impl Recorder {
         save_preferences(&tx, date, minutes, reminders)?;
         tx.commit()?;
         self.reminders = reminders;
+        self.deferred_alert = None;
         self.tracker
             .restore_day(date, read_day(&self.db, date, names)?);
         Ok(())
@@ -372,21 +403,31 @@ impl Recorder {
     /// Save through the sleep notification and require a fresh scan on wake.
     pub fn suspend(&mut self, now: Sample, names: &mut GameNames) -> Result<()> {
         let today = now.local.date();
+        let before = self.minutes_before(today)?;
         let at = now.local.timestamp();
         self.advance(now)?;
-        self.tracker.pause();
-        if !self.recording.is_empty() || self.date != today {
-            self.checkpoint(today, at, &BTreeSet::new(), true, names)?;
+        self.pause_at(today, at, names)?;
+        // Delivery waits for a successful scan on wake. Do not mark the
+        // reminder as attempted while the desktop is going to sleep.
+        if let Some(alert) = self
+            .day(today)
+            .and_then(|day| self.reminders.for_day(day, before))
+        {
+            self.deferred_alert = Some(alert);
         }
         Ok(())
     }
 
-    /// End segments at the last good scan. If the same game is present after
-    /// recovery it keeps its launch duration and starts a fresh segment.
-    pub fn pause(&mut self, at: Timestamp, names: &mut GameNames) -> Result<()> {
+    /// End segments at the last good scan. The calendar still advances while
+    /// detection is unavailable, but the unobserved gap is never charged.
+    pub fn pause(&mut self, now: Sample, names: &mut GameNames) -> Result<()> {
+        self.pause_at(now.local.date(), now.local.timestamp(), names)
+    }
+
+    fn pause_at(&mut self, today: Date, at: Timestamp, names: &mut GameNames) -> Result<()> {
         self.tracker.pause();
-        if !self.recording.is_empty() {
-            self.checkpoint(self.date, at, &BTreeSet::new(), true, names)?;
+        if !self.recording.is_empty() || self.date != today {
+            self.checkpoint(today, at, &BTreeSet::new(), true, names)?;
         }
         Ok(())
     }
@@ -404,6 +445,18 @@ impl Recorder {
         split: bool,
         names: &mut GameNames,
     ) -> Result<()> {
+        self.checkpoint_with(today, at, active, split, names, |_, _| Ok(()))
+    }
+
+    fn checkpoint_with<T>(
+        &mut self,
+        today: Date,
+        at: Timestamp,
+        active: &BTreeSet<AppId>,
+        split: bool,
+        names: &mut GameNames,
+        edit: impl FnOnce(&Connection, &Day) -> Result<T>,
+    ) -> Result<T> {
         let tx = self.db.transaction()?;
         let mut date = self.date;
         // A delayed scan can span more than one local midnight. Each part
@@ -451,15 +504,25 @@ impl Recorder {
                 start_segment(&tx, id, today, at)?;
             }
         }
+        // A date change can revisit saved playtime. Read it inside the
+        // transaction so that nothing fallible remains after commit.
+        let restored = (self.date != today)
+            .then(|| read_day(&tx, today, names))
+            .transpose()?;
+        let day = restored
+            .as_ref()
+            .or_else(|| self.tracker.day(today))
+            .ok_or("Missing current day")?;
+        let result = edit(&tx, day)?;
         tx.commit()?;
         self.pending.clear();
         self.recording.clone_from(active);
-        if self.date != today {
-            self.tracker
-                .restore_day(today, read_day(&self.db, today, names)?);
+        if let Some(day) = restored {
+            self.tracker.restore_day(today, day);
+            self.deferred_alert = None;
             self.date = today;
         }
-        Ok(())
+        Ok(result)
     }
 }
 

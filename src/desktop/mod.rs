@@ -18,7 +18,7 @@ use jiff::civil::Date;
 use ksni::blocking::TrayMethods;
 use notifications::Notice;
 use playtime_tray::steam::{AppId, GameNames, running_apps};
-use playtime_tray::storage::{Recorder, Session, data_directory};
+use playtime_tray::storage::{Alert, Recorder, Session, data_directory};
 use playtime_tray::tracking::Sample;
 use progress::Progress;
 use settings::{Delivery, Form};
@@ -84,7 +84,8 @@ struct Dashboard {
     form: Form,
     excluded: BTreeSet<AppId>,
     apps: Option<settings::Apps>,
-    delivery: Delivery,
+    test_delivery: Delivery,
+    daily_failure: Option<Alert>,
     login: autostart::Status,
 }
 
@@ -106,7 +107,8 @@ impl Dashboard {
                 Page::Settings
             },
             form: Form::new(progress.limit, progress.reminders),
-            delivery: Delivery::Idle,
+            test_delivery: Delivery::Idle,
+            daily_failure: None,
             login: autostart::Status::Disabled,
         }
     }
@@ -115,6 +117,7 @@ impl Dashboard {
         let day = recorder.day(date).ok_or("Missing current day")?;
         if self.date != date {
             self.expanded = None;
+            self.daily_failure = None;
             self.date = date;
         }
         self.progress = Progress {
@@ -399,15 +402,11 @@ impl Desktop {
                                     || g.time.as_secs() / 60 != time.as_secs() / 60
                             })
                         });
-                    if refresh {
-                        self.refresh(today)?;
-                    }
                 } else {
-                    self.recorder
-                        .pause(now.local.timestamp(), &mut self.names)?;
-                    if refresh {
-                        self.refresh(self.data.date)?;
-                    }
+                    self.recorder.pause(now, &mut self.names)?;
+                }
+                if refresh {
+                    self.refresh(today)?;
                 }
                 let seconds = if self.recorder.is_playing() { 1 } else { 3 };
                 self.next.send(Duration::from_secs(seconds))?;
@@ -429,6 +428,7 @@ impl Desktop {
                 self.data.apps = Some(settings::Apps {
                     rows: self.recorder.known_apps(&mut self.names)?,
                     query: String::new(),
+                    save_failed: false,
                 });
                 return Ok(scroll_to_top());
             }
@@ -444,10 +444,21 @@ impl Desktop {
                 } else {
                     self.data.date
                 };
-                let alert = self
+                let alert = match self
                     .recorder
-                    .set_excluded(now, id, excluded, &mut self.names)?;
+                    .set_excluded(now, id, excluded, &mut self.names)
+                {
+                    Ok(alert) => alert,
+                    Err(error) => {
+                        eprintln!("Could not save app exclusion ({error}). Tracking continues.");
+                        if let Some(apps) = &mut self.data.apps {
+                            apps.save_failed = true;
+                        }
+                        return Ok(scroll_to_top());
+                    }
+                };
                 if let Some(apps) = &mut self.data.apps {
+                    apps.save_failed = false;
                     apps.rows = self.recorder.known_apps(&mut self.names)?;
                 }
                 self.refresh(date)?;
@@ -464,8 +475,8 @@ impl Desktop {
                 let leaving_apps = self.data.apps.take().is_some();
                 if page == Page::Settings && (self.data.page != page || self.window.is_none()) {
                     self.data.form = Form::new(self.data.progress.limit, self.recorder.reminders());
-                    if self.data.delivery == Delivery::Sent {
-                        self.data.delivery = Delivery::Idle;
+                    if self.data.test_delivery == Delivery::Sent {
+                        self.data.test_delivery = Delivery::Idle;
                     }
                 }
                 let changed = self.data.page != page || leaving_apps;
@@ -542,20 +553,23 @@ impl Desktop {
             Message::Warn(value) => self.data.form.warn = value,
             Message::AtLimit(value) => self.data.form.at_limit = value,
             Message::Sound(value) => self.data.form.sound = value,
-            Message::TestNotification if self.data.delivery != Delivery::Testing => {
-                self.data.delivery = Delivery::Testing;
+            Message::TestNotification if self.data.test_delivery != Delivery::Testing => {
+                self.data.test_delivery = Delivery::Testing;
                 return Ok(Notice::Test.deliver(self.data.form.sound));
             }
             Message::Delivered(notice, result) => {
                 if let Err(error) = &result {
                     eprintln!("Desktop notification failed ({error}). Tracking continues.");
                 }
-                if notice == Notice::Test || self.data.delivery != Delivery::Testing {
-                    self.data.delivery = match (notice, result) {
-                        (_, Err(_)) => Delivery::Failed,
-                        (Notice::Test, Ok(())) => Delivery::Sent,
-                        _ => Delivery::Idle,
-                    };
+                match notice {
+                    Notice::Test => {
+                        self.data.test_delivery = if result.is_ok() {
+                            Delivery::Sent
+                        } else {
+                            Delivery::Failed
+                        }
+                    }
+                    Notice::Daily(alert) => self.data.daily_failure = result.err().map(|_| alert),
                 }
             }
             Message::Save => {

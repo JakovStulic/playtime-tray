@@ -7,6 +7,7 @@ use std::time::Duration;
 
 /// A single observation. Only the monotonic clock measures playtime.
 /// Local time identifies the calendar day and its next boundary.
+#[derive(Clone)]
 pub struct Sample {
     pub monotonic: Duration,
     pub local: ZonedDateTime,
@@ -27,6 +28,7 @@ pub struct Day {
 }
 
 /// One uninterrupted interval for the entire set of running games.
+#[derive(Clone)]
 pub(crate) struct Interval {
     pub date: Date,
     pub start: Timestamp,
@@ -34,7 +36,7 @@ pub(crate) struct Interval {
     pub elapsed: Duration,
 }
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub struct Tracker {
     last: Option<Sample>,
     sessions: BTreeMap<AppId, Duration>,

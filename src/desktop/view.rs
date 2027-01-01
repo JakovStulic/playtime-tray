@@ -424,11 +424,14 @@ fn settings(data: &Dashboard) -> Element<'_, Message> {
         switch(form.sound, Message::Sound)
     ]
     .align_y(Center);
-    let status = match data.delivery {
+    let failure = data.daily_failure.map(|alert| match alert {
+        super::Alert::Limit => "Daily limit alert failed. Check desktop notifications.",
+        super::Alert::Warning { .. } => "Advance warning failed. Check desktop notifications.",
+    });
+    let status = match data.test_delivery {
         Delivery::Idle => None,
         Delivery::Failed => Some(
-            text("Couldn’t send a notification. Check your desktop settings.")
-                .color(color!(0xffc14b)),
+            text("Test notification failed. Check desktop notifications.").color(color!(0xffc14b)),
         ),
         Delivery::Testing => Some(text("Sending a test notification…").color(MUTED)),
         Delivery::Sent => Some(text("Test sent to the desktop.").color(MINT)),
@@ -467,7 +470,7 @@ fn settings(data: &Dashboard) -> Element<'_, Message> {
     })
     .width(Fill)
     .padding(10)
-    .on_press_maybe((data.delivery != Delivery::Testing).then_some(Message::TestNotification));
+    .on_press_maybe((data.test_delivery != Delivery::Testing).then_some(Message::TestNotification));
     let save = button(
         text("Save settings")
             .size(14)
@@ -527,6 +530,7 @@ fn settings(data: &Dashboard) -> Element<'_, Message> {
         note.size(13),
         row![test, save].spacing(10),
     ]
+    .extend(failure.map(|s| text(s).size(13).color(color!(0xffc14b)).into()))
     .extend(status.map(|s| s.size(13).into()))
     .extend([
         rule(),
@@ -582,9 +586,13 @@ fn app_exclusions<'a>(data: &Dashboard, apps: &'a super::settings::Apps) -> Elem
                 .on_press(Message::Show(Page::Settings))
         ]
         .align_y(Center),
-        text("Changes apply immediately. Existing playtime stays in History.")
-            .size(13)
-            .color(MUTED),
+        if apps.save_failed {
+            text("Couldn’t save this change. Tracking is unchanged. Try again.")
+                .color(color!(0xffc14b))
+        } else {
+            text("Changes apply immediately. Existing playtime stays in History.").color(MUTED)
+        }
+        .size(13),
         text_input("Search by name or enter a Steam App ID", &apps.query)
             .size(14)
             .padding(10)

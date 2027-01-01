@@ -13,6 +13,7 @@ pub(super) enum Delivery {
 pub(super) struct Apps {
     pub rows: Vec<(super::AppId, String)>,
     pub query: String,
+    pub save_failed: bool,
 }
 
 pub(super) struct Form {
