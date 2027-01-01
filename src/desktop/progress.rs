@@ -83,7 +83,7 @@ impl Progress {
 }
 
 /// Parse once when rendering several tray sizes from the same artwork.
-pub(super) fn rasterizer(svg: &str) -> impl Fn(u32) -> tiny_skia::Pixmap {
+fn rasterizer(svg: &str) -> impl Fn(u32) -> tiny_skia::Pixmap {
     let tree = usvg::Tree::from_str(svg, &usvg::Options::default()).expect("embedded icon SVG");
     move |size| {
         let mut pixels = tiny_skia::Pixmap::new(size, size).unwrap();
@@ -95,6 +95,18 @@ pub(super) fn rasterizer(svg: &str) -> impl Fn(u32) -> tiny_skia::Pixmap {
         );
         pixels
     }
+}
+
+/// Windows and notifications use a single straight-alpha RGBA image.
+pub(super) fn rgba(svg: &str, size: u32) -> Vec<u8> {
+    rasterizer(svg)(size)
+        .pixels()
+        .iter()
+        .flat_map(|pixel| {
+            let c = pixel.demultiply();
+            [c.red(), c.green(), c.blue(), c.alpha()]
+        })
+        .collect()
 }
 
 /// StatusNotifierItem expects straight-alpha ARGB bytes in network order.
@@ -153,6 +165,21 @@ mod tests {
         assert_eq!(at(74).balance(), "46 min left");
         assert_eq!(duration(at(74).played), "1 h 14 min");
         assert_eq!(Progress::default().balance(), "No daily limit");
+    }
+
+    #[test]
+    fn window_pixels_match_the_largest_tray_icon_with_rgba_channels() {
+        let tray = pixmaps(icons::IDLE).pop().unwrap();
+        let image = rgba(icons::IDLE, 64);
+        assert_eq!(image.len(), tray.data.len());
+        for (pixel, argb) in image
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .zip(tray.data.as_chunks::<4>().0)
+        {
+            assert_eq!(*pixel, [argb[1], argb[2], argb[3], argb[0]]);
+        }
     }
 
     #[test]

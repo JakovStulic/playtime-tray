@@ -20,6 +20,7 @@ pub fn running_apps() -> io::Result<BTreeSet<AppId>> {
 
 fn scan(root: &Path, uid: u32) -> io::Result<BTreeSet<AppId>> {
     let mut apps = BTreeSet::new();
+    let mut name = Vec::with_capacity(32);
     for entry in fs::read_dir(root)? {
         let entry = entry?;
         if !entry
@@ -30,7 +31,7 @@ fn scan(root: &Path, uid: u32) -> io::Result<BTreeSet<AppId>> {
         {
             continue;
         }
-        match inspect(&entry.path(), uid) {
+        match inspect(&entry, uid, &mut name) {
             Ok(Some(id)) => {
                 apps.insert(id);
             }
@@ -43,11 +44,25 @@ fn scan(root: &Path, uid: u32) -> io::Result<BTreeSet<AppId>> {
     Ok(apps)
 }
 
-fn inspect(pid: &Path, uid: u32) -> io::Result<Option<AppId>> {
-    if fs::metadata(pid)?.uid() != uid || fs::read(pid.join("comm"))? != b"reaper\n" {
+fn inspect(entry: &fs::DirEntry, uid: u32, name: &mut Vec<u8>) -> io::Result<Option<AppId>> {
+    let metadata = entry.metadata()?;
+    if !metadata.is_dir() || metadata.uid() != uid {
         return Ok(None);
     }
-    launch_id(File::open(pid.join("cmdline"))?)
+    // Read one byte past the match to reject longer names containing a newline.
+    // Reuse the buffer and path across the hot part of the scan.
+    const HELPER: &[u8] = b"reaper\n";
+    let mut path = entry.path();
+    path.push("comm");
+    name.clear();
+    File::open(&path)?
+        .take(HELPER.len() as u64 + 1)
+        .read_to_end(name)?;
+    if name != HELPER {
+        return Ok(None);
+    }
+    path.set_file_name("cmdline");
+    launch_id(File::open(path)?)
 }
 
 fn launch_id(input: impl Read) -> io::Result<Option<AppId>> {
@@ -111,6 +126,8 @@ mod tests {
             fs::write(path.join("comm"), format!("{name}\n")).unwrap();
             path
         };
+        let longer = process("6", "reaper\nother");
+        fs::create_dir(longer.join("cmdline")).unwrap();
         let steam = process("1", "steam");
         // Reading cmdline here would fail, even though the scan should succeed.
         fs::create_dir(steam.join("cmdline")).unwrap();

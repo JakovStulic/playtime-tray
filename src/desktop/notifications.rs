@@ -1,5 +1,5 @@
 //! Send desktop notifications on the session bus, off the Iced event loop.
-use super::{Message, progress::rasterizer, registration::APP_ID};
+use super::{Message, progress::rgba, registration::APP_ID};
 use dbus::arg::{PropMap, Variant};
 use dbus::blocking::{BlockingSender, Connection};
 use iced::{Task, futures::channel::oneshot};
@@ -22,15 +22,7 @@ impl Notice {
             Self::Daily(Alert::Limit) => icons::LIMIT_REACHED,
         };
         const SIZE: i32 = 96;
-        let render = rasterizer(svg);
-        let rgba: Vec<u8> = render(SIZE as u32)
-            .pixels()
-            .iter()
-            .flat_map(|pixel| {
-                let c = pixel.demultiply();
-                [c.red(), c.green(), c.blue(), c.alpha()]
-            })
-            .collect();
+        let rgba = rgba(svg, SIZE as u32);
         // Freedesktop image-data: width, height, stride, alpha, bits, channels, bytes.
         Variant(Box::new((SIZE, SIZE, SIZE * 4, true, 8, 4, rgba)))
     }

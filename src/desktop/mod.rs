@@ -618,12 +618,9 @@ fn present(window: &mut Option<window::Id>) -> Task<Message> {
     };
     settings.platform_specific.application_id = registration::APP_ID.into();
     // X11 uses these pixels directly. Wayland looks up the desktop entry.
-    let mut image = progress::pixmaps(playtime_tray::icons::IDLE).pop().unwrap();
-    for argb in image.data.as_chunks_mut::<4>().0 {
-        argb.rotate_left(1);
-    }
-    settings.icon =
-        window::icon::from_rgba(image.data, image.width as u32, image.height as u32).ok();
+    const SIZE_PX: u32 = 64;
+    let image = progress::rgba(playtime_tray::icons::IDLE, SIZE_PX);
+    settings.icon = window::icon::from_rgba(image, SIZE_PX, SIZE_PX).ok();
     let (id, open) = window::open(settings);
     *window = Some(id);
     open.then(|id| window::monitor_size(id).map(move |size| Message::Screen(id, size)))

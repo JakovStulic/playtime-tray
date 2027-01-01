@@ -15,7 +15,7 @@ From a Git checkout on x86-64, run the build as your normal user. It needs Git, 
 This creates a local [PKGBUILD](packaging/arch/PKGBUILD.in) and source archive under `target/arch`, builds the release binary, validates the launcher and runs the tests. The last line gives the package path. The build uses your system's makepkg compiler flags, which may target your specific CPU.
 
 1. Quit any running copy from the tray, or press **Ctrl+C** for the terminal watcher.
-2. Install the package with `sudo pacman -U target/arch/playtime-tray-0.1.0-1-x86_64.pkg.tar.zst`. Use the path printed by the build if it differs.
+2. Install the package with `sudo pacman -U target/arch/playtime-tray-0.1.1-1-x86_64.pkg.tar.zst`. Use the path printed by the build if it differs.
 3. **Switching from Cargo?** From the same checkout, run the following command once as your normal user. Substitute your old executable path if you used a different build.
 
    ```sh
@@ -139,6 +139,12 @@ On systems with logind, the watcher listens for sleep and resume over the system
 The detector checks process ownership and names in `/proc`. It reads launch arguments only for the current user's `reaper` processes, looking for `SteamLaunch` and a numeric `AppId=` before `--`. Multiple helpers for the same app count as one launch until the last helper exits. Steam can change this helper. It may also cover launchers, tools or shader preparation.
 
 The detector looks up names in Steam's local library files and the matching app manifest, falling back to `Steam app <id>`. The database stores observed app IDs and names, excluded IDs, session times, local dates, elapsed playtime, daily targets, reminder preferences and daily alert attempts. The tracker makes no network requests and never saves process arguments or environments.
+
+## Check the running app
+
+Run `./scripts/check-running.sh` from the checkout while the tray is running. It prints the active executable path and checks whether it is the same file as `/usr/bin/playtime-tray`. If you just upgraded and see a different build or a deleted executable, quit the old instance from the tray and open **Playtime Tray** from Plasma's menu. The one-time migration is only for switching from Cargo.
+
+The script samples CPU usage over ten seconds and reports resident memory at the end. For an idle reading, close the window and leave games stopped. A reading of 0.00% can mean the process used less CPU time than the system clock can resolve. The script needs Bash and `pgrep` from `procps-ng`. It reads process statistics without changing app settings or accessing play history.
 
 ## Development
 

@@ -10,6 +10,7 @@ if [ ! -w "${TMPDIR:-/tmp}" ]; then
     export TMPDIR
 fi
 
+bash -n scripts/check-running.sh
 bash -n scripts/package.sh
 bash -n packaging/arch/PKGBUILD.in
 if command -v desktop-file-validate >/dev/null 2>&1; then
