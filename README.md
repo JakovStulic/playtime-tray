@@ -15,7 +15,7 @@ From a Git checkout on x86-64, run the build as your normal user. It needs Git, 
 This creates a local [PKGBUILD](packaging/arch/PKGBUILD.in) and source archive under `target/arch`, builds the release binary, validates the launcher and runs the tests. The last line gives the package path. The build uses your system's makepkg compiler flags, which may target your specific CPU.
 
 1. Quit any running copy from the tray, or press **Ctrl+C** for the terminal watcher.
-2. Install the package with `sudo pacman -U target/arch/playtime-tray-0.1.1-1-x86_64.pkg.tar.zst`. Use the path printed by the build if it differs.
+2. Install the package with `sudo pacman -U target/arch/playtime-tray-0.1.2-1-x86_64.pkg.tar.zst`. Use the path printed by the build if it differs.
 3. **Switching from Cargo?** From the same checkout, run the following command once as your normal user. Substitute your old executable path if you used a different build.
 
    ```sh
@@ -67,7 +67,7 @@ Choose **By game** for a ranked breakdown of the entire period. Select **Other +
 
 Open **Settings → App exclusions** to ignore a Steam tool, launcher or game. Search the apps Playtime Tray has seen, or enter a numeric Steam App ID and choose **Exclude Steam App ID** before the first launch. The list shows excluded apps first.
 
-**Exclude** takes effect immediately, even during play. Existing sessions and totals stay in History. Other games keep counting. Choose **Track** to count the app again from the next successful scan. Changes save independently of the daily limit and apply to both tray and terminal tracking.
+**Exclude** takes effect immediately, even during play. Existing sessions and totals stay in History. Other games keep counting. Choose **Track** to count the app again from the next successful scan. If the change fails to save, tracking continues with the previous selection and you can retry. Changes save independently of the daily limit and apply to both tray and terminal tracking.
 
 Exclusions match the Steam App ID. A launcher and game that share an ID are excluded together. The diagnostic `--once` command still shows all detected launches so you can find their IDs.
 
@@ -79,7 +79,7 @@ The controller on each notification has a full **yellow ring** for an advance wa
 
 **Notification sound** is off by default. Your desktop controls whether to show popups and honor [notification sound hints](https://specifications.freedesktop.org/notification/latest-single/#hints).
 
-The tray attempts each alert once per local day, even across restarts. A failed delivery is reported in Settings and the terminal. Tracking continues. If one scan crosses both thresholds, only the limit alert applies. Editing settings updates the ring immediately without sending an alert or resetting earlier attempts.
+The tray attempts each alert once per local day, even across restarts. Settings shows daily alert failures separately from test results. Tracking continues. If one scan crosses both thresholds, only the limit alert applies. Editing settings updates the ring immediately without sending an alert or resetting earlier attempts.
 
 To try both alerts on a fresh day, set a **3 min** limit and a **1 min** warning. Save, close the window and play. Expect a warning at two minutes and a limit alert at three. If you have already played today, add today's whole minutes to the test limit. Restore your usual settings afterward.
 
@@ -130,9 +130,11 @@ The database lives at `$XDG_DATA_HOME/playtime-tray/playtime.sqlite3`, normally 
 
 On the first watcher launch with a version 1 or 2 database, the app saves a private `playtime-v1-*.sqlite3` or `playtime-v2-*.sqlite3` backup in the same directory before upgrading to version 3. The read-only `--today` command works with all three versions. Upgrading from version 1 leaves the advance warning off for limits of 20 minutes or less. The exclusion list starts empty.
 
+If a scan fails, Today and History still advance at midnight. The gap until the next successful scan adds no playtime.
+
 The tracker saves the daily total and open game sessions together on launches, exits, minute updates, day changes and clean shutdown. If the watcher crashes, the next run closes interrupted sessions at their last saved checkpoint. Up to about a minute of play may be lost. Time while the watcher was closed adds nothing.
 
-On systems with logind, the watcher listens for sleep and resume over the system D-Bus. It requests a short delay to save before suspend. When sleep notifications are unavailable, the monotonic clock still excludes sleep and the watcher checks for games again on wake.
+On systems with logind, the watcher listens for sleep and resume over the system D-Bus. It requests a short delay to save before suspend. If that final interval reaches a reminder threshold, the tray sends the alert on the first successful scan after waking on the same local day. When sleep notifications are unavailable, the monotonic clock still excludes sleep and the watcher checks for games again on wake.
 
 ## Detection and privacy
 
