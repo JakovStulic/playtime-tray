@@ -36,3 +36,16 @@ awk -v ticks="$((after - before))" -v hz="$(getconf CLK_TCK)" \
     /^VmRSS:/ {
         printf "Average CPU %.2f%% of one core, resident memory %.1f MiB\n", 100*ticks/hz/(end-start), $2/1024
     }' "$proc/status"
+
+# Reading smaps_rollup can be restricted even when /proc/PID/status is visible.
+# Keep the original RSS reading for comparisons with earlier versions.
+if ! awk '
+    /^Pss:/ { pss = $2 }
+    /^Private_(Clean|Dirty):/ { private_kb += $2 }
+    /^Anonymous:/ { anon = $2 }
+    END {
+        if (pss == "") exit 1
+        printf "Proportional share (PSS) %.1f MiB, private %.1f MiB, anonymous %.1f MiB\n", pss/1024, private_kb/1024, anon/1024
+    }' "$proc/smaps_rollup" 2>/dev/null; then
+    awk '/^RssAnon:/ { printf "Anonymous %.1f MiB (detailed breakdown unavailable)\n", $2/1024 }' "$proc/status"
+fi

@@ -144,7 +144,11 @@ The detector looks up names in Steam's local library files and the matching app 
 
 Run `./scripts/check-running.sh` from the checkout while the tray is running. It prints the active executable path and checks whether it is the same file as `/usr/bin/playtime-tray`. If you just upgraded and see a different build or a deleted executable, quit the old instance from the tray and open **Playtime Tray** from Plasma's menu. The one-time migration is only for switching from Cargo.
 
-The script samples CPU usage over ten seconds and reports resident memory at the end. For an idle reading, close the window and leave games stopped. A reading of 0.00% can mean the process used less CPU time than the system clock can resolve. The script needs Bash and `pgrep` from `procps-ng`. It reads process statistics without changing app settings or accessing play history.
+The script averages CPU use over ten seconds and reads memory at the end. Resident memory (RSS) includes shared pages. Where Linux allows it, the script also reports the proportional share of resident memory (PSS), private pages and anonymous memory. PSS divides shared pages among the processes using them. Private and anonymous memory can overlap, so don't add the readings together.
+
+For a comparison, leave games stopped and keep the same process running throughout. Take one reading before opening the window, one with the window open and one about 15 seconds after closing it with **Esc**. Repeat the open and close cycle a few times to see whether the closed readings level off. A CPU reading of 0.00% can mean the process used less CPU time than the system clock can resolve.
+
+The script needs Bash and `pgrep` from `procps-ng`. It reads process statistics without changing app settings or accessing play history.
 
 ## Development
 
