@@ -163,6 +163,15 @@ pub(super) fn window(data: &Dashboard, id: window::Id) -> Element<'_, Message> {
         rule()
     ]
     .spacing(11);
+    // Keep the period buttons stationary when the chart or game list scrolls.
+    let header = if let (Page::History, Some(state)) = (data.page, &data.history) {
+        column![
+            header,
+            container(history::navigation(data, state)).padding([6, 0])
+        ]
+    } else {
+        header
+    };
     let content = match data.page {
         Page::Today => today(data, icon),
         Page::History => history::view(data),

@@ -513,11 +513,16 @@ impl Desktop {
                 return Ok(task);
             }
             Message::History(action) => {
-                if let Some(history) = &mut self.data.history
-                    && let Err(error) =
+                use history::Action;
+                if let Some(history) = &mut self.data.history {
+                    if let Err(error) =
                         history.update(action, &self.recorder, &mut self.names, self.data.date)
-                {
-                    self.history_error(error);
+                    {
+                        self.history_error(error);
+                    } else if matches!(action, Action::Period(_) | Action::Previous | Action::Next)
+                    {
+                        return Ok(scroll_to_top());
+                    }
                 }
             }
             Message::Hide(id) if self.window == Some(id) => {

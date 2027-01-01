@@ -9,8 +9,16 @@ fn control(
     active: bool,
     action: Option<Action>,
 ) -> Element<'static, Message> {
-    button(text(label.into()).font(SEMI).size(13).center())
-        .padding([6, 9])
+    let label = text(label.into()).font(SEMI).size(13).center();
+    let button = if matches!(action, Some(Action::Period(_))) {
+        button(label.width(Fill).height(Fill))
+            .width(80)
+            .height(36)
+            .padding(0)
+    } else {
+        button(label).padding([6, 9])
+    };
+    button
         .on_press_maybe(action.map(Message::History))
         .style(move |theme, status| {
             let mut style = flat(theme, status);
@@ -25,39 +33,53 @@ fn control(
         .into()
 }
 
-fn navigation(data: &Dashboard, state: &State) -> Element<'static, Message> {
+pub(super) fn navigation(data: &Dashboard, state: &State) -> Element<'static, Message> {
     let start = state.window.days[0].date;
     let end = state.end();
-    let show_year = start.year() != data.date.year();
-    let range = if start.month() == end.month() && !show_year {
+    let dates = if start.month() == end.month() {
         format!("{} – {}", start.day(), end.strftime("%-d %b"))
     } else {
-        let fmt = if show_year { "%-d %b %Y" } else { "%-d %b" };
-        format!("{} – {}", start.strftime(fmt), end.strftime(fmt))
+        format!("{} – {}", start.strftime("%-d %b"), end.strftime("%-d %b"))
     };
-    let range = text(range).size(14).font(SEMI);
-    let controls = row![
-        control(
-            "7 days",
-            state.period == Period::Week,
-            Some(Action::Period(Period::Week))
-        ),
-        control(
-            "30 days",
-            state.period == Period::ThirtyDays,
-            Some(Action::Period(Period::ThirtyDays))
-        ),
-        control("❮", false, state.has_previous().then_some(Action::Previous)),
-        control("❯", false, (end < data.date).then_some(Action::Next)),
-    ]
-    .spacing(3)
-    .align_y(Center);
-    if data.narrow || show_year {
-        column![range, controls].spacing(5).into()
+    let mut range = column![text(dates).size(13).font(SEMI)].align_x(Center);
+    if start.year() != data.date.year() {
+        let years = if start.year() == end.year() {
+            start.year().to_string()
+        } else {
+            format!("{} – {}", start.year(), end.year())
+        };
+        range = range.push(text(years).size(12).color(MUTED));
+    }
+    let period =
+        |label, period| control(label, state.period == period, Some(Action::Period(period)));
+    let periods = container(row![
+        period("7 days", Period::Week),
+        period("30 days", Period::ThirtyDays),
+    ])
+    .style(|_| container::Style {
+        background: Some(color!(0x222c3e).into()),
+        border: border::rounded(7),
+        ..Default::default()
+    });
+    let previous = control("❮", false, state.has_previous().then_some(Action::Previous));
+    let next = control("❯", false, (end < data.date).then_some(Action::Next));
+    if data.narrow {
+        column![
+            row![periods, space::horizontal(), previous, next].align_y(Center),
+            range,
+        ]
+        .spacing(5)
+        .into()
     } else {
-        row![range, space::horizontal(), controls]
-            .align_y(Center)
-            .into()
+        row![
+            periods,
+            space().width(8),
+            previous,
+            container(range).center_x(Fill),
+            next
+        ]
+        .align_y(Center)
+        .into()
     }
 }
 
@@ -145,8 +167,6 @@ pub(super) fn view(data: &Dashboard) -> Element<'_, Message> {
         daily(state)
     };
     column![
-        space().height(3),
-        navigation(data, state),
         metrics(state, data.narrow),
         canvas(Days(state)).width(Fill).height(140),
         legend,

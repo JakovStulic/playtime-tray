@@ -193,6 +193,13 @@ impl Operation for ClickTargets {
     }
 }
 
+fn left_click() -> [iced::Event; 2] {
+    [
+        iced::Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)),
+        iced::Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)),
+    ]
+}
+
 #[test]
 fn render_compact_views_and_click_controls() {
     let mut data = data();
@@ -219,6 +226,7 @@ fn render_compact_views_and_click_controls() {
         "history",
         "shares",
         "thirty-days",
+        "new-year",
         "small-history",
         "first-day",
         "single-game",
@@ -253,6 +261,21 @@ fn render_compact_views_and_click_controls() {
             "history" => data = sample_history(playtime_tray::storage::Period::Week),
             "shares" => data.history.as_mut().unwrap().by_game = true,
             "thirty-days" => data = sample_history(playtime_tray::storage::Period::ThirtyDays),
+            "new-year" => {
+                let (_dir, mut app, _delays) = desktop().unwrap();
+                let now = 10 * 86400;
+                app.send_at(now, Message::Scanned(Some(BTreeSet::new())))
+                    .unwrap();
+                app.send_at(now, Message::Show(Page::History)).unwrap();
+                app.send_at(
+                    now,
+                    Message::History(history::Action::Period(
+                        playtime_tray::storage::Period::ThirtyDays,
+                    )),
+                )
+                .unwrap();
+                data = app.data;
+            }
             "first-day" => {
                 let (_dir, mut app, _delays) = desktop().unwrap();
                 app.send_at(0, Message::Show(Page::History)).unwrap();
@@ -470,13 +493,9 @@ fn render_compact_views_and_click_controls() {
             };
             let mut messages = vec![];
             for point in clicks {
-                let events = [
-                    iced::Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)),
-                    iced::Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)),
-                ];
                 let before = messages.len();
                 let _ = ui.update(
-                    &events,
+                    &left_click(),
                     mouse::Cursor::Available(point),
                     &mut renderer,
                     &mut clipboard::Null,
@@ -987,5 +1006,75 @@ fn exclusion_failure_leaves_the_desktop_running_and_allows_retry() -> Result<()>
     assert!(app.data.excluded.contains(&id));
     assert!(!app.data.games[0].running);
     assert_eq!(app.data.progress.played, Duration::from_secs(20));
+    Ok(())
+}
+
+#[test]
+fn history_period_buttons_stay_put_and_accept_clicks_near_their_edges() -> Result<()> {
+    use playtime_tray::storage::Period;
+    let mut renderer = iced::futures::executor::block_on(preview_renderer("tiny-skia"));
+    let id = window::Id::unique();
+    for size in [HISTORY_SIZE, Size::new(322., 378.)] {
+        let (_dir, mut app, _delays) = desktop()?;
+        // Only the 30-day range crosses New Year. The short window also scrolls.
+        let now = 10 * 86400;
+        app.send_at(now, Message::Scanned(Some(BTreeSet::new())))?;
+        app.send_at(now, Message::Show(Page::History))?;
+        app.data.narrow = size.width < 380.;
+        let mut cache = Default::default();
+        let mut original = None;
+        for (i, offset) in [
+            Vector::ZERO,
+            Vector::ZERO,
+            Vector::new(-36., -15.),
+            Vector::new(36., 15.),
+            Vector::new(36., 15.),
+            Vector::new(-36., -15.),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let mut ui =
+                UserInterface::build(view::window(&app.data, id), size, cache, &mut renderer);
+            if i == 2 {
+                ui.operate(
+                    &renderer,
+                    &mut scrollable::snap_to(
+                        Id::new("page"),
+                        scrollable::RelativeOffset::END.into(),
+                    ),
+                );
+            }
+            let mut targets = ClickTargets::default();
+            ui.operate(&renderer, &mut targets);
+            let centers = [targets.labels["7 days"], targets.labels["30 days"]];
+            assert_eq!(
+                centers,
+                *original.get_or_insert(centers),
+                "layout shifted at {size:?}"
+            );
+            let (index, expected) = if i % 2 == 0 {
+                (1, Period::ThirtyDays)
+            } else {
+                (0, Period::Week)
+            };
+            let point = centers[index] + offset;
+            let mut messages = vec![];
+            let _ = ui.update(
+                &left_click(),
+                mouse::Cursor::Available(point),
+                &mut renderer,
+                &mut clipboard::Null,
+                &mut messages,
+            );
+            assert!(
+                matches!(messages.as_slice(), [Message::History(history::Action::Period(p))] if *p == expected),
+                "{size:?} {point:?}: {messages:?}"
+            );
+            cache = ui.into_cache();
+            assert_eq!(app.send_at(now, messages.pop().unwrap())?, 1);
+            assert_eq!(app.data.history.as_ref().unwrap().period, expected);
+        }
+    }
     Ok(())
 }
