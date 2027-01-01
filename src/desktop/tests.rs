@@ -1,5 +1,6 @@
 use super::*;
-use iced::{Color, Font, Pixels, Renderer, mouse};
+use iced::advanced::widget::{Id, Operation, operation::scrollable};
+use iced::{Color, Font, Pixels, Rectangle, Renderer, Vector, mouse};
 use iced_runtime::{
     UserInterface,
     core::{clipboard, renderer::Headless},
@@ -161,6 +162,40 @@ async fn preview_renderer(backend: &str) -> Renderer {
     Renderer::Primary(iced_wgpu::Renderer::new(engine, Font::DEFAULT, Pixels(16.)))
 }
 
+// Use the layout computed with the host's fonts. A wrapped game name can
+// move the Other button below the fold on a different desktop or CI runner.
+#[derive(Default)]
+struct ClickTargets {
+    labels: std::collections::BTreeMap<String, Point>,
+    offset: Vector,
+    right: f32,
+}
+
+impl Operation for ClickTargets {
+    fn traverse(&mut self, visit: &mut dyn FnMut(&mut dyn Operation)) {
+        let offset = self.offset;
+        visit(self);
+        self.offset = offset;
+    }
+
+    fn scrollable(
+        &mut self,
+        _: Option<&Id>,
+        _: Rectangle,
+        content: Rectangle,
+        translation: Vector,
+        _: &mut dyn scrollable::Scrollable,
+    ) {
+        self.offset = translation;
+        self.right = content.x + content.width;
+    }
+
+    fn text(&mut self, _: Option<&Id>, bounds: Rectangle, label: &str) {
+        self.labels
+            .insert(label.to_owned(), bounds.center() - self.offset);
+    }
+}
+
 #[test]
 fn render_compact_views_and_click_controls() {
     let mut data = data();
@@ -220,6 +255,11 @@ fn render_compact_views_and_click_controls() {
             "many-games" => {
                 data = sample_history(playtime_tray::storage::Period::Week);
                 let state = data.history.as_mut().unwrap();
+                // Force the last row below the fold even on narrow fonts.
+                state.names.insert(
+                    AppId::new(1).unwrap(),
+                    "A game with a deliberately long title that spans several lines".into(),
+                );
                 for i in 5..=9 {
                     let id = AppId::new(i).unwrap();
                     state.names.insert(id, format!("Steam game {i}"));
@@ -343,38 +383,67 @@ fn render_compact_views_and_click_controls() {
             name,
             "today" | "settings" | "history" | "calendar" | "many-games"
         ) {
-            let clicks: &[(f32, f32)] = match name {
-                "many-games" => &[(175., 537.)],
-                "today" => &[(80., 315.), (205., 65.), (330., 65.), (375., 27.)],
-                "calendar" => &[(67., 260.), (386., 260.)],
-                "history" => &[
-                    (232., 123.),
-                    (295., 123.),
-                    (343., 123.),
-                    (130., 270.),
-                    (145., 382.),
+            if name == "many-games" {
+                ui.operate(
+                    &renderer,
+                    &mut scrollable::snap_to(
+                        Id::new("page"),
+                        scrollable::RelativeOffset::END.into(),
+                    ),
+                );
+            }
+            let mut targets = ClickTargets::default();
+            ui.operate(&renderer, &mut targets);
+            let label = |text: &str| {
+                *targets
+                    .labels
+                    .get(text)
+                    .unwrap_or_else(|| panic!("{name}: missing label {text:?}"))
+            };
+            let toggle = |text: &str| Point::new(targets.right - 21., label(text).y);
+            let clicks = match name {
+                "many-games" => vec![label("Other  +")],
+                "today" => vec![
+                    label("Baldur’s Gate 3"),
+                    label("History"),
+                    label("Settings"),
+                    label("×"),
                 ],
-                _ => &[
-                    (370., 197.),
-                    (370., 238.),
-                    (370., 272.),
-                    (80., 344.),
-                    (315., 344.),
-                    (206., 405.),
+                "calendar" => vec![Point::new(67., 260.), Point::new(targets.right - 5., 260.)],
+                "history" => vec![
+                    label("30 days"),
+                    label("Month"),
+                    label("❮"),
+                    Point::new(130., 270.),
+                    label("By game"),
+                ],
+                _ => vec![
+                    toggle("Advance warning"),
+                    toggle("Notify at the limit"),
+                    toggle("Notification sound"),
+                    label("Test notification"),
+                    label("Save settings"),
+                    label("Quit Playtime Tray"),
                 ],
             };
             let mut messages = vec![];
-            for &(x, y) in clicks {
+            for point in clicks {
                 let events = [
                     iced::Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)),
                     iced::Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)),
                 ];
+                let before = messages.len();
                 let _ = ui.update(
                     &events,
-                    mouse::Cursor::Available(Point::new(x, y)),
+                    mouse::Cursor::Available(point),
                     &mut renderer,
                     &mut clipboard::Null,
                     &mut messages,
+                );
+                assert_eq!(
+                    messages.len(),
+                    before + 1,
+                    "{name}: click {point:?}, messages {messages:?}"
                 );
             }
             assert!(
@@ -422,7 +491,7 @@ fn render_compact_views_and_click_controls() {
                         ]
                     )
                 ),
-                "{messages:?}"
+                "{name}: {messages:?}"
             );
         }
     }
