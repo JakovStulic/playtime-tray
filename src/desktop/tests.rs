@@ -209,6 +209,8 @@ fn render_compact_views_and_click_controls() {
         "today",
         "expanded",
         "settings",
+        "login-enabled",
+        "login-external",
         "invalid",
         "small-settings",
         "short",
@@ -299,7 +301,12 @@ fn render_compact_views_and_click_controls() {
                 data.expanded = Some((data.games[0].id, vec![Session { start, end: None }]));
             }
             "settings" => data.page = Page::Settings,
-            "invalid" => data.form.limit = "3".into(),
+            "login-enabled" => data.login = autostart::Status::Enabled,
+            "login-external" => data.login = autostart::Status::External,
+            "invalid" => {
+                data.login = autostart::Status::Disabled;
+                data.form.limit = "3".into();
+            }
             "small-settings" => {
                 data.form.lead = "1".into();
                 data.form.sound = true;
@@ -449,6 +456,7 @@ fn render_compact_views_and_click_controls() {
                     toggle("Notification sound"),
                     label("Test notification"),
                     label("Save settings"),
+                    toggle("Start at login"),
                     label("App exclusions"),
                     label("Quit Playtime Tray"),
                 ],
@@ -527,6 +535,7 @@ fn render_compact_views_and_click_controls() {
                                 Message::Sound(true),
                                 Message::TestNotification,
                                 Message::Save,
+                                Message::Login(true),
                                 Message::ManageApps,
                                 Message::Quit
                             ]
@@ -555,6 +564,7 @@ fn desktop() -> Result<(tempfile::TempDir, Desktop, sync::Receiver<Duration>)> {
     let (events, _inbox) = mpsc::unbounded();
     let (next, delays) = sync::channel();
     let app = Desktop {
+        login: autostart::Entry::new(dir.path(), std::path::Path::new("/test/playtime-tray")),
         data,
         recorder,
         names,
@@ -850,5 +860,46 @@ fn app_exclusions_apply_without_a_limit_and_keep_unsaved_settings() -> Result<()
     assert!(app.data.apps.is_none());
     assert_eq!(app.data.form.limit, "90");
     assert_eq!(app.data.progress.limit, None);
+    Ok(())
+}
+
+#[test]
+fn hidden_start_tracks_once_until_the_tray_opens_the_window() -> Result<()> {
+    let (dir, mut app, _delays) = desktop()?;
+    assert_eq!(app.start_window(true).units(), 0);
+    assert!(app.window.is_none());
+    assert!(Recorder::open(dir.path(), app.data.date, None, &mut GameNames::default()).is_err());
+    let game = Message::Scanned(Some(BTreeSet::from([AppId::new(440).unwrap()])));
+    app.send_at(0, game.clone())?;
+    app.send_at(60, game)?;
+    assert!(app.window.is_none());
+    assert_eq!(app.data.progress.played, Duration::from_secs(60));
+    app.send_at(60, Message::Show(Page::Today))?;
+    assert!(app.window.is_some());
+    Ok(())
+}
+
+#[test]
+fn login_changes_are_immediate_and_independent_of_daily_settings() -> Result<()> {
+    use autostart::Status;
+    let (dir, mut app, _delays) = desktop()?;
+    let _ = app.start_window(false);
+    assert!(app.window.is_some());
+    app.send_at(0, Message::Show(Page::Settings))?;
+    assert_eq!(app.data.login, Status::Disabled);
+    app.send_at(0, Message::Login(true))?;
+    assert_eq!(app.data.login, Status::Enabled);
+    assert_eq!(app.data.progress.limit, None);
+    let path = dir.path().join("autostart/playtime-tray.desktop");
+    assert!(path.is_file());
+    app.send_at(0, Message::Login(false))?;
+    assert!(!path.exists());
+    std::fs::write(&path, "user entry")?;
+    app.send_at(0, Message::Show(Page::Settings))?;
+    assert_eq!(app.data.login, Status::External);
+    app.login = Err(std::io::Error::other("test error"));
+    app.send_at(0, Message::Login(true))?;
+    assert_eq!(app.data.login, Status::Unavailable);
+    assert!(app.window.is_some());
     Ok(())
 }

@@ -11,9 +11,10 @@ use std::num::NonZeroU32;
 use std::process::ExitCode;
 use std::time::Duration;
 
-const HELP: &str = "Usage: playtime-tray [--tray | --limit MINUTES | --today | --once]
+const HELP: &str = "Usage: playtime-tray [--tray [--hidden] | --limit MINUTES | --today | --once]
   No arguments     Track Steam playtime in the terminal without a tray icon
-  --tray           Open the Plasma tray and window with Today and Settings
+  --tray           Open the Plasma tray and window
+  --tray --hidden  Start tracking in the tray without opening the window
   --limit MINUTES  Set the daily target and start the terminal watcher
   --today          Show today's last saved totals
   --once           List running games without accessing history";
@@ -22,7 +23,8 @@ fn main() -> ExitCode {
     let args: Vec<_> = std::env::args_os().skip(1).collect();
     let result = match args.as_slice() {
         [] => watch(None),
-        [arg] if arg == "--tray" => desktop::run(),
+        [arg] if arg == "--tray" => desktop::run(false),
+        [arg, mode] if arg == "--tray" && mode == "--hidden" => desktop::run(true),
         [flag, value] if flag == "--limit" => {
             let Some(limit) = value.to_str().and_then(|v| v.parse::<NonZeroU32>().ok()) else {
                 eprintln!("The daily target must be a positive whole number of minutes.");

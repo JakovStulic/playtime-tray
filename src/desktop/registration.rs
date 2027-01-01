@@ -55,7 +55,7 @@ fn register(home: &Path, dirs: impl Iterator<Item = PathBuf>, binary: &Path) -> 
 }
 
 // Desktop entries unescape strings before parsing the quoted Exec arguments.
-fn quoted_executable(path: &Path) -> io::Result<String> {
+pub(super) fn quoted_executable(path: &Path) -> io::Result<String> {
     let path = path
         .to_str()
         .filter(|s| !s.contains('=') && !s.chars().any(char::is_control))
@@ -76,7 +76,7 @@ fn quoted_executable(path: &Path) -> io::Result<String> {
     Ok(quoted)
 }
 
-fn install(path: &Path, content: &str, upgrade_from: Option<&str>) -> io::Result<()> {
+pub(super) fn install(path: &Path, content: &str, upgrade_from: Option<&str>) -> io::Result<()> {
     // Only migrate an exact copy of our old entry for this executable.
     // Never replace a symlink, a customized launcher, or existing artwork.
     let upgrade = match path.symlink_metadata() {

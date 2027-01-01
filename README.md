@@ -2,7 +2,7 @@
 
 A lightweight Linux system tray app for tracking Steam playtime.
 
-Playtime Tray tracks running games, shows playtime history and can remind you before and at your daily limit. The first desktop build targets KDE Plasma on CachyOS with Steam installed from the system packages. Automatic startup is still planned.
+Playtime Tray tracks running games, shows playtime history and can remind you before and at your daily limit. The first desktop build targets KDE Plasma on CachyOS with Steam installed from the system packages.
 
 ## Try the Plasma tray
 
@@ -18,6 +18,12 @@ The window opens to **Today** if you have a saved daily limit. Otherwise it open
 - **Close** the window with × or **Esc** to keep tracking in the tray. Click the controller icon to reopen Today. Plasma may put the icon in the hidden items menu. On Wayland, the compositor controls window placement and focus.
 - **Hover** over the icon for a summary. The ring fills as you play. It turns amber at the advance warning if enabled, then red at the limit. It stays full as play continues.
 - **Right-click** the icon for Today, Settings or **Quit**. Quit saves the final interval and stops tracking. You can also quit from Settings or press **Ctrl+C** in the launching terminal.
+
+### Start at login
+
+Turn on **Settings → Start at login** to start tracking when you sign in to KDE Plasma. It defaults to off and saves immediately, even without a daily limit. The window stays closed until you click the tray icon. **Quit** stops tracking for this session. Turn the switch off to disable future launches.
+
+The switch manages an [XDG autostart entry](https://specifications.freedesktop.org/autostart/latest/) at `$XDG_CONFIG_HOME/autostart/playtime-tray.desktop` (normally `~/.config/autostart/playtime-tray.desktop`). It points to the current executable. If you run through Cargo, keep `target/debug/playtime-tray` in place. Turn the switch off before cleaning, moving or switching builds, then enable it from the new build. Manage custom entries, symlinks and entries pointing to another build in KDE's Autostart settings.
 
 ### History
 
@@ -81,6 +87,7 @@ Launch a game, play for a minute, then close it with Steam still open. The watch
 | --- | --- |
 | `cargo run --locked` | Resume tracking in the terminal with the saved settings. |
 | `cargo run --locked -- --tray` | Resume tracking in the Plasma tray and open the window. |
+| `cargo run --locked -- --tray --hidden` | Start in the tray with the window closed, without changing login settings. |
 | `cargo run --locked -- --today` | Print today's last saved total and per-game times, even while the watcher is running. |
 | `cargo run --locked -- --once` | List running Steam games without accessing history. |
 | `cargo run --locked -- --limit 120` | Set a two-hour daily target and start tracking. Replace 120 with your preferred number of minutes. |

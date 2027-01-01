@@ -1,4 +1,5 @@
 //! An Iced daemon owns the recorder. Closing the window only releases its UI.
+mod autostart;
 mod history;
 mod notifications;
 mod progress;
@@ -50,6 +51,7 @@ enum Message {
     Warn(bool),
     AtLimit(bool),
     Sound(bool),
+    Login(bool),
     ManageApps,
     FilterApps(String),
     SetExcluded(AppId, bool),
@@ -79,6 +81,7 @@ struct Dashboard {
     excluded: BTreeSet<AppId>,
     apps: Option<settings::Apps>,
     delivery: Delivery,
+    login: autostart::Status,
 }
 
 impl Dashboard {
@@ -100,6 +103,7 @@ impl Dashboard {
             },
             form: Form::new(progress.limit, progress.reminders),
             delivery: Delivery::Idle,
+            login: autostart::Status::Disabled,
         }
     }
 
@@ -146,11 +150,12 @@ struct Desktop {
     recorder: Recorder,
     names: GameNames,
     window: Option<window::Id>,
+    login: std::io::Result<autostart::Entry>,
     panel: Box<dyn PanelControl>,
     next: sync::Sender<Duration>,
 }
 
-pub fn run() -> Result<()> {
+pub fn run(hidden: bool) -> Result<()> {
     if std::env::var_os("WAYLAND_DISPLAY").is_none() && std::env::var_os("DISPLAY").is_none() {
         return Err(
             "Run --tray from a graphical desktop session, or omit it for terminal mode".into(),
@@ -173,15 +178,21 @@ pub fn run() -> Result<()> {
     );
     data.refresh(date, &recorder, &mut names)?;
     let panel = Panel::new(events.clone(), data.progress)
+        .assume_sni_available(hidden)
         .spawn()
         .map_err(|e| format!("Could not register the tray icon with Plasma. {e}"))?;
     if let Err(error) = registration::ensure_window_icon() {
         eprintln!("Could not register the taskbar icon ({error}). Tracking will continue.");
     }
     let next = start_watcher(watcher, events)?;
-    println!("Tray icon registered. Opening the Playtime Tray window.");
+    if hidden {
+        println!("Starting in the tray. Click the controller icon to open Playtime Tray.");
+    } else {
+        println!("Tray icon registered. Opening the Playtime Tray window.");
+    }
     println!("Close the window to keep tracking. Choose Quit or press Ctrl+C to save and stop.");
-    let state = Desktop {
+    let mut state = Desktop {
+        login: autostart::Entry::discover(),
         data,
         recorder,
         names,
@@ -189,11 +200,12 @@ pub fn run() -> Result<()> {
         panel: Box::new(panel),
         next,
     };
+    state.update_login(None);
     let boot = RefCell::new(Some((state, inbox)));
     iced::daemon(
         move || {
             let (mut app, messages) = boot.take().expect("daemon boots once");
-            let show = present(&mut app.window);
+            let show = app.start_window(hidden);
             (app, Task::batch([Task::stream(messages), show]))
         },
         Desktop::update,
@@ -253,6 +265,28 @@ fn start_watcher(
 }
 
 impl Desktop {
+    fn start_window(&mut self, hidden: bool) -> Task<Message> {
+        if hidden {
+            Task::none()
+        } else {
+            present(&mut self.window)
+        }
+    }
+
+    fn update_login(&mut self, change: Option<bool>) {
+        let result = match &self.login {
+            Ok(entry) => match change {
+                Some(enable) => entry.set(enable),
+                None => entry.status(),
+            },
+            Err(error) => Err(std::io::Error::other(error.to_string())),
+        };
+        self.data.login = result.unwrap_or_else(|error| {
+            eprintln!("Could not access login startup ({error}). Tracking continues.");
+            autostart::Status::Unavailable
+        });
+    }
+
     fn view(&self, id: window::Id) -> Element<'_, Message> {
         view::window(&self.data, id)
     }
@@ -362,6 +396,7 @@ impl Desktop {
                 // Clear the Playing label and close its displayed segment now.
                 self.refresh(date)?;
             }
+            Message::Login(enabled) => self.update_login(Some(enabled)),
             Message::ManageApps if self.data.page == Page::Settings => {
                 self.data.apps = Some(settings::Apps {
                     rows: self.recorder.known_apps(&mut self.names)?,
@@ -393,6 +428,9 @@ impl Desktop {
                 }
             }
             Message::Show(page) => {
+                if page == Page::Settings {
+                    self.update_login(None);
+                }
                 let leaving_apps = self.data.apps.take().is_some();
                 if page == Page::Settings && (self.data.page != page || self.window.is_none()) {
                     self.data.form = Form::new(self.data.progress.limit, self.recorder.reminders());

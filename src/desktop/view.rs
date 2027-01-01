@@ -1,6 +1,7 @@
 mod charts;
 mod history;
 
+use super::autostart::Status as LoginStatus;
 use super::{Dashboard, Game, Message, Page, progress::duration, settings::Delivery};
 use iced::advanced::{Layout, Renderer as _, Widget, layout, renderer, widget::Tree};
 use iced::widget::{
@@ -490,6 +491,32 @@ fn settings(data: &Dashboard) -> Element<'_, Message> {
     .padding(10)
     .width(Fill)
     .on_press_maybe(valid.then_some(Message::Save));
+    let login: Element<'_, Message> = match data.login {
+        LoginStatus::Enabled | LoginStatus::Disabled => row![
+            column![
+                text("Start at login").size(14),
+                text("Start hidden in the tray. Saves immediately.")
+                    .size(12)
+                    .color(MUTED)
+            ]
+            .width(Fill)
+            .spacing(2),
+            switch(data.login == LoginStatus::Enabled, Message::Login),
+        ]
+        .spacing(10)
+        .align_y(Center)
+        .into(),
+        LoginStatus::External => text("Custom login entry detected. Manage it in KDE Autostart.")
+            .size(13)
+            .color(MUTED)
+            .into(),
+        LoginStatus::Unavailable => text(
+            "Can’t access login settings. Check your configuration folder and reopen Settings.",
+        )
+        .size(13)
+        .color(color!(0xffc14b))
+        .into(),
+    };
     column![
         space().height(4),
         limit,
@@ -503,6 +530,7 @@ fn settings(data: &Dashboard) -> Element<'_, Message> {
     .extend(status.map(|s| s.size(13).into()))
     .extend([
         rule(),
+        login,
         row![
             secondary("App exclusions", Message::ManageApps),
             secondary("Quit Playtime Tray", Message::Quit)
@@ -511,7 +539,7 @@ fn settings(data: &Dashboard) -> Element<'_, Message> {
         .into(),
         space().height(1).into(),
     ])
-    .spacing(13)
+    .spacing(10)
     .width(Fill)
     .into()
 }
