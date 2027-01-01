@@ -903,3 +903,22 @@ fn login_changes_are_immediate_and_independent_of_daily_settings() -> Result<()>
     assert!(app.window.is_some());
     Ok(())
 }
+
+#[test]
+fn menu_activation_reopens_today_and_preserves_a_visible_draft() -> Result<()> {
+    let (_dir, mut app, _delays) = desktop()?;
+    app.send_at(0, Message::Activate)?;
+    let first = app.window.unwrap();
+    assert_eq!(app.data.page, Page::Today);
+    app.send_at(0, Message::Show(Page::Settings))?;
+    app.send_at(0, Message::Input("45".into()))?;
+    app.send_at(0, Message::Activate)?;
+    assert_eq!(app.window, Some(first));
+    assert_eq!(app.data.page, Page::Settings);
+    assert_eq!(app.data.form.limit, "45");
+    app.send_at(0, Message::Hide(first))?;
+    app.send_at(1, Message::Activate)?;
+    assert_eq!(app.data.page, Page::Today);
+    assert_ne!(app.window.unwrap(), first);
+    Ok(())
+}

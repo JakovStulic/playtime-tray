@@ -12,6 +12,8 @@ From the project directory in a Plasma session, stop any terminal watcher with *
 cargo run --locked -- --tray
 ```
 
+Running `--tray` again reopens the existing window or brings it forward, preserving any edits in Settings. A hidden login launch never requests a window.
+
 The window opens to **Today** if you have a saved daily limit. Otherwise it opens to **Settings**. Enter a positive whole number of minutes and select **Save settings**, or choose **Today** to track without setting a limit. You can change the limit during play. Changes apply to today and future days.
 
 - **Today** shows the time spent playing and the time left or over your limit. Select a game to see its local start and stop times. A running game is marked **Playing**. Durations under a minute appear as **Under 1 min**.
@@ -103,7 +105,7 @@ Times in brackets show seconds since startup. Durations use hours, minutes and s
 
 ## Storage and recovery
 
-The database lives at `$XDG_DATA_HOME/playtime-tray/playtime.sqlite3`, normally `~/.local/share/playtime-tray/playtime.sqlite3`. One watcher can write to this directory at a time. The `watcher.lock` file may remain after exit. The operating system releases the lock automatically.
+The database lives at `$XDG_DATA_HOME/playtime-tray/playtime.sqlite3`, normally `~/.local/share/playtime-tray/playtime.sqlite3`. One watcher can write to this directory at a time. The `watcher.lock` file and `window.fifo` named pipe may remain after exit. The operating system releases the lock automatically. The pipe lets the launcher ask a running tray to show its window. It stores no playtime data.
 
 On the first watcher launch with a version 1 or 2 database, the app saves a private `playtime-v1-*.sqlite3` or `playtime-v2-*.sqlite3` backup in the same directory before upgrading to version 3. The read-only `--today` command works with all three versions. Upgrading from version 1 leaves the advance warning off for limits of 20 minutes or less. The exclusion list starts empty.
 

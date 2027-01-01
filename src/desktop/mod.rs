@@ -1,4 +1,5 @@
 //! An Iced daemon owns the recorder. Closing the window only releases its UI.
+mod activation;
 mod autostart;
 mod history;
 mod notifications;
@@ -40,6 +41,7 @@ enum Message {
     Scanned(Option<BTreeSet<AppId>>),
     Suspend,
     Failed(String),
+    Activate,
     Show(Page),
     History(history::Action),
     Drag,
@@ -162,11 +164,35 @@ pub fn run(hidden: bool) -> Result<()> {
         );
     }
     // Block termination signals before ksni or Iced creates any threads.
-    let watcher = linux::Watcher::new()?;
+    let mut watcher = linux::Watcher::new()?;
     let (events, inbox) = mpsc::unbounded();
     let mut names = GameNames::discover();
     let date = linux::sample()?.local.date();
-    let recorder = Recorder::open(&data_directory()?, date, None, &mut names)?;
+    let dir = data_directory()?;
+    let recorder = match Recorder::open(&dir, date, None, &mut names) {
+        Ok(recorder) => recorder,
+        Err(error)
+            if !hidden
+                && error
+                    .downcast_ref::<std::io::Error>()
+                    .is_some_and(|e| e.kind() == std::io::ErrorKind::WouldBlock)
+                && activation::request(&dir) =>
+        {
+            return Ok(());
+        }
+        Err(error) => return Err(error),
+    };
+    match activation::listen(&dir) {
+        Ok(pipe) => {
+            let sender = events.clone();
+            watcher.on_activation(pipe, move || {
+                let _ = sender.unbounded_send(Message::Activate);
+            });
+        }
+        Err(error) => {
+            eprintln!("Could not enable menu activation ({error}). Use the tray icon to reopen.");
+        }
+    }
     let day = recorder.day(date).ok_or("Missing current day")?;
     let mut data = Dashboard::new(
         date,
@@ -427,6 +453,8 @@ impl Desktop {
                     return Ok(Notice::Daily(alert).deliver(self.recorder.reminders().sound));
                 }
             }
+            Message::Activate if self.window.is_some() => return Ok(present(&mut self.window)),
+            Message::Activate => return self.handle(Message::Show(Page::Today), sample),
             Message::Show(page) => {
                 if page == Page::Settings {
                     self.update_login(None);

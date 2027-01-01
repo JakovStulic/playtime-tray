@@ -44,7 +44,11 @@ fn lock_directory(dir: &Path) -> Result<File> {
         .open(dir.join("watcher.lock"))?;
     match file.try_lock() {
         Ok(()) => Ok(file),
-        Err(TryLockError::WouldBlock) => Err("A Playtime Tray watcher is already running".into()),
+        Err(TryLockError::WouldBlock) => Err(std::io::Error::new(
+            std::io::ErrorKind::WouldBlock,
+            "A Playtime Tray watcher is already running",
+        )
+        .into()),
         Err(TryLockError::Error(e)) => Err(e.into()),
     }
 }

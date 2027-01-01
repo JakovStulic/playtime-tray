@@ -12,7 +12,7 @@ iced = { version = "0.14.0", default-features = false, features = ["wgpu", "tiny
 jiff = { version = "1.1.1", default-features = false, features = ["tz-system", "tzdb-zoneinfo"] }
 keyvalues-parser = "0.2.4"
 ksni = { version = "0.4.0", features = ["blocking"] }
-nix = { version = "0.32", features = ["poll", "signal", "time"] }
+nix = { version = "0.32", features = ["fs", "poll", "signal", "time"] }
 resvg = { version = "0.45", default-features = false }
 rusqlite = { version = "0.44", default-features = false, features = ["bundled"] }
 tempfile = { version = "3.27.0", default-features = false }
