@@ -52,25 +52,28 @@ fn lock_directory(dir: &Path) -> Result<File> {
 fn check_schema(db: &Connection, create: bool) -> Result<()> {
     let version: i64 = db.query_row("PRAGMA user_version", [], |row| row.get(0))?;
     match version {
-        2 => return Ok(()),
-        1 if !create => return Ok(()),
-        1 => {}
+        3 => return Ok(()),
+        1 | 2 if !create => return Ok(()),
+        1 | 2 => {}
         0 if create && !db.prepare("SELECT 1 FROM sqlite_schema")?.exists([])? => {
             db.execute_batch(include_str!("schema.sql"))?;
         }
         _ => return Err(format!("Unsupported playtime database version {version}").into()),
     }
-    db.execute_batch(include_str!("reminders.sql"))?;
+    if version < 2 {
+        db.execute_batch(include_str!("reminders.sql"))?;
+    }
+    db.execute_batch(include_str!("exclusions.sql"))?;
     Ok(())
 }
 
-fn backup_v1(db: &Connection, dir: &Path) -> Result<()> {
+fn backup_before_upgrade(db: &Connection, dir: &Path) -> Result<()> {
     let version: i64 = db.query_row("PRAGMA user_version", [], |row| row.get(0))?;
-    if version == 1 {
+    if matches!(version, 1 | 2) {
         // VACUUM INTO needs to run outside the migration transaction. The
         // watcher lock is already held, so no other recorder can write.
         let backup = tempfile::Builder::new()
-            .prefix("playtime-v1-")
+            .prefix(&format!("playtime-v{version}-"))
             .suffix(".sqlite3")
             .tempfile_in(dir)?;
         db.execute(
@@ -149,6 +152,7 @@ pub struct Session {
 pub struct Recorder {
     db: Connection,
     reminders: Reminders,
+    excluded: BTreeSet<AppId>,
     _lock: File,
     tracker: Tracker,
     date: Date,
@@ -174,7 +178,7 @@ impl Recorder {
             .open(&path)?;
         let mut db = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_WRITE)?;
         db.pragma_update(None, "foreign_keys", true)?;
-        backup_v1(&db, dir)?;
+        backup_before_upgrade(&db, dir)?;
         let tx = db.transaction()?;
         check_schema(&tx, true)?;
         // The lock proves any remaining open rows belong to an interrupted run.
@@ -186,12 +190,17 @@ impl Recorder {
             reminders = reminders.for_limit(minutes);
             save_preferences(&tx, date, minutes, reminders)?;
         }
+        let excluded = tx
+            .prepare("SELECT app_id FROM excluded_apps")?
+            .query_map([], |row| row.get::<_, AppId>(0))?
+            .collect::<rusqlite::Result<_>>()?;
         let mut tracker = Tracker::default();
         tracker.restore_day(date, read_day(&tx, date, names)?);
         tx.commit()?;
         Ok(Self {
             db,
             reminders,
+            excluded,
             _lock: lock,
             tracker,
             date,
@@ -206,6 +215,52 @@ impl Recorder {
 
     pub fn active(&self) -> &BTreeSet<AppId> {
         &self.recording
+    }
+
+    pub fn excluded(&self) -> &BTreeSet<AppId> {
+        &self.excluded
+    }
+
+    /// Only list recorded apps and IDs explicitly supplied by the user.
+    pub fn known_apps(&self, names: &mut GameNames) -> Result<Vec<(AppId, String)>> {
+        let mut ids = self.excluded.clone();
+        let mut stmt = self.db.prepare("SELECT app_id,name FROM games")?;
+        let mut rows = stmt.query([])?;
+        while let Some(row) = rows.next()? {
+            let id = row.get(0)?;
+            names.remember(id, row.get(1)?);
+            ids.insert(id);
+        }
+        let mut apps: Vec<_> = ids.into_iter().map(|id| (id, names.name(id))).collect();
+        apps.sort_by_cached_key(|(id, name)| (!self.excluded.contains(id), name.to_lowercase()));
+        Ok(apps)
+    }
+
+    /// Close a running segment exactly at the edit. Re-enabling waits for
+    /// the next successful scan, so the excluded interval is never backfilled.
+    pub fn set_excluded(
+        &mut self,
+        now: Sample,
+        id: AppId,
+        exclude: bool,
+        names: &mut GameNames,
+    ) -> Result<Option<Alert>> {
+        if self.excluded.contains(&id) == exclude {
+            return Ok(None);
+        }
+        if exclude {
+            self.db
+                .execute("INSERT INTO excluded_apps VALUES (?1)", [id.get()])?;
+            self.excluded.insert(id);
+            if self.recording.contains(&id) {
+                return self.observe_with_alerts(now, &self.recording.clone(), names);
+            }
+        } else {
+            self.db
+                .execute("DELETE FROM excluded_apps WHERE app_id=?1", [id.get()])?;
+            self.excluded.remove(&id);
+        }
+        Ok(None)
     }
 
     pub fn sessions(&self, date: Date, id: AppId) -> Result<Vec<Session>> {
@@ -274,6 +329,13 @@ impl Recorder {
         let at = now.local.timestamp();
         let before = self.minutes(today);
         let split = self.advance(now)?;
+        let filtered;
+        let active = if active.is_disjoint(&self.excluded) {
+            active
+        } else {
+            filtered = active.difference(&self.excluded).copied().collect();
+            &filtered
+        };
         let changes = self.tracker.set_active(active);
         // Keep --today in sync with each printed minute, even after a restart.
         if self.minutes(today) != before

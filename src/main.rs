@@ -79,6 +79,12 @@ fn watch(limit: Option<NonZeroU32>) -> Result<(), Box<dyn Error>> {
     println!("Terminal mode (no tray icon). Press Ctrl+C to save and quit.");
     println!("For the tray icon and Settings, restart with --tray.");
     println!("Watching Steam launches. Times are seconds since startup.");
+    if !tracker.excluded().is_empty() {
+        println!(
+            "Ignoring {} Steam app(s) from Settings.",
+            tracker.excluded().len()
+        );
+    }
     println!("Daily totals are saved locally. Durations use h:mm:ss.");
     if let Some(day) = tracker.day(date) {
         print_day(day, date, &mut names);
@@ -94,7 +100,9 @@ fn watch(limit: Option<NonZeroU32>) -> Result<(), Box<dyn Error>> {
                     eprintln!("[{elapsed}s] Process scan restored.");
                     unavailable = false;
                 }
-                if initial && active.is_empty() {
+                if initial && !active.is_empty() && active.is_subset(tracker.excluded()) {
+                    println!("[{elapsed}s] Only excluded Steam apps are running.");
+                } else if initial && active.is_empty() {
                     println!("[{elapsed}s] No Steam launches detected.");
                 }
 

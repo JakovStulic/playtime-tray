@@ -584,3 +584,96 @@ fn history_preserves_targets_and_includes_gaps_only_since_tracking_began() {
         .unwrap();
     assert_eq!(count, 2);
 }
+
+#[test]
+fn excluding_mid_session_preserves_overlap_history_and_resumes_on_scan() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut r = open(dir.path());
+    let mut names = GameNames::default();
+    configure(&mut r, 0, 2, 1, true);
+    scan(&mut r, at(0), &[A, B]);
+    assert_eq!(r.set_excluded(at(30), A, true, &mut names).unwrap(), None);
+    assert_eq!(r.active(), &BTreeSet::from([B]));
+    assert!(r.sessions(start().date(), A).unwrap()[0].end.is_some());
+    assert_eq!(
+        playing(&mut r, 60),
+        Some(Alert::Warning { minutes_left: 1 })
+    );
+    r.set_excluded(at(70), B, true, &mut names).unwrap();
+    assert!(!r.is_playing());
+    assert_eq!(playing(&mut r, 140), None);
+    drop(r);
+    let mut r = open(dir.path());
+    assert_eq!(r.excluded(), &BTreeSet::from([A, B]));
+    assert!(scan(&mut r, at(150), &[A, B]).is_empty());
+    assert_eq!(r.known_apps(&mut names).unwrap().len(), 2);
+    r.set_excluded(at(160), A, false, &mut names).unwrap();
+    assert_eq!(playing(&mut r, 170), None);
+    assert_eq!(playing(&mut r, 220), Some(Alert::Limit));
+    r.finish(at(230), &mut names).unwrap();
+    let day = saved(dir.path(), start().date());
+    assert_eq!(day.total, seconds(130));
+    assert_eq!(day.games[&A], seconds(90));
+    assert_eq!(day.games[&B], seconds(70));
+    assert_eq!(r.sessions(start().date(), A).unwrap().len(), 2);
+}
+
+#[test]
+fn upgrade_v2_and_exclude_before_first_launch_without_creating_game_history() {
+    let dir = tempfile::tempdir().unwrap();
+    let original = db(dir.path());
+    original
+        .execute_batch(include_str!("../src/storage/schema.sql"))
+        .unwrap();
+    original
+        .execute_batch(include_str!("../src/storage/reminders.sql"))
+        .unwrap();
+    original
+        .execute_batch(
+            "UPDATE settings SET limit_minutes=90,warning_minutes=10,sound=1;
+        INSERT INTO days VALUES ('2026-12-31', 0, 90);
+        INSERT INTO daily_alerts VALUES ('2026-12-31','warning');",
+        )
+        .unwrap();
+    drop(original);
+    assert_eq!(saved(dir.path(), start().date()).limit_minutes, Some(90));
+    let mut r = open(dir.path());
+    assert!(r.reminders().sound);
+    assert_eq!(r.reminders().warning_minutes, 10);
+    let mut names = GameNames::default();
+    r.set_excluded(at(0), A, true, &mut names).unwrap();
+    assert!(scan(&mut r, at(10), &[A]).is_empty());
+    assert!(scan(&mut r, at(120), &[A]).is_empty());
+    assert!(!r.is_playing());
+    assert_eq!(r.known_apps(&mut names).unwrap()[0].0, A);
+    drop(r);
+    let backup = std::fs::read_dir(dir.path())
+        .unwrap()
+        .flatten()
+        .find(|f| f.file_name().to_string_lossy().starts_with("playtime-v2-"))
+        .unwrap();
+    let old = Connection::open(backup.path()).unwrap();
+    assert_eq!(
+        old.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0))
+            .unwrap(),
+        2
+    );
+    let database = db(dir.path());
+    assert_eq!(
+        database
+            .query_row("SELECT count(*) FROM games", [], |r| r.get::<_, i64>(0))
+            .unwrap(),
+        0
+    );
+    assert_eq!(
+        database
+            .query_row("SELECT count(*) FROM daily_alerts", [], |r| r
+                .get::<_, i64>(0))
+            .unwrap(),
+        1
+    );
+    let mut r = open(dir.path());
+    r.set_excluded(at(130), A, false, &mut names).unwrap();
+    drop(r);
+    assert!(open(dir.path()).excluded().is_empty());
+}

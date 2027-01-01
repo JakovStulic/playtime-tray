@@ -226,8 +226,26 @@ fn render_compact_views_and_click_controls() {
         "many-games",
         "expanded-other",
         "no-history",
+        "exclusions",
+        "manual-id",
+        "small-exclusions",
     ] {
         match name {
+            "exclusions" => {
+                data = self::data();
+                data.page = Page::Settings;
+                let id = AppId::new(440).unwrap();
+                data.excluded.insert(id);
+                data.apps = Some(settings::Apps {
+                    rows: vec![
+                        (id, "Example launcher".into()),
+                        (data.games[0].id, data.games[0].name.clone()),
+                    ],
+                    query: String::new(),
+                });
+            }
+            "manual-id" => data.apps.as_mut().unwrap().query = "12345".into(),
+            "small-exclusions" => data.apps.as_mut().unwrap().query = "launcher".into(),
             "history" => data = sample_history(playtime_tray::storage::Period::Week),
             "shares" => data.history.as_mut().unwrap().by_game = true,
             "calendar" => data = sample_history(playtime_tray::storage::Period::Month),
@@ -381,7 +399,13 @@ fn render_compact_views_and_click_controls() {
         }
         if matches!(
             name,
-            "today" | "settings" | "history" | "calendar" | "many-games"
+            "today"
+                | "settings"
+                | "history"
+                | "calendar"
+                | "many-games"
+                | "exclusions"
+                | "manual-id"
         ) {
             if name == "many-games" {
                 ui.operate(
@@ -402,6 +426,8 @@ fn render_compact_views_and_click_controls() {
             };
             let toggle = |text: &str| Point::new(targets.right - 21., label(text).y);
             let clicks = match name {
+                "exclusions" => vec![label("Track"), label("Exclude"), label("‹  Back")],
+                "manual-id" => vec![label("Exclude Steam App ID 12345")],
                 "many-games" => vec![label("Other  +")],
                 "today" => vec![
                     label("Baldur’s Gate 3"),
@@ -423,6 +449,7 @@ fn render_compact_views_and_click_controls() {
                     toggle("Notification sound"),
                     label("Test notification"),
                     label("Save settings"),
+                    label("App exclusions"),
                     label("Quit Playtime Tray"),
                 ],
             };
@@ -449,47 +476,61 @@ fn render_compact_views_and_click_controls() {
             assert!(
                 matches!(
                     (name, messages.as_slice()),
-                    (
-                        "calendar",
-                        [
-                            Message::History(history::Action::Select(0)),
-                            Message::History(history::Action::Select(30))
-                        ]
-                    ) | (
-                        "many-games",
-                        [Message::History(history::Action::ToggleOther)]
-                    ) | (
-                        "today",
-                        [
-                            Message::Expand(_),
-                            Message::Show(Page::History),
-                            Message::Show(Page::Settings),
-                            Message::Hide(_)
-                        ]
-                    ) | (
-                        "history",
-                        [
-                            Message::History(history::Action::Period(
-                                playtime_tray::storage::Period::ThirtyDays
-                            )),
-                            Message::History(history::Action::Period(
-                                playtime_tray::storage::Period::Month
-                            )),
-                            Message::History(history::Action::Previous),
-                            Message::History(history::Action::Select(1)),
-                            Message::History(history::Action::ToggleGames),
-                        ]
-                    ) | (
-                        "settings",
-                        [
-                            Message::Warn(false),
-                            Message::AtLimit(false),
-                            Message::Sound(true),
-                            Message::TestNotification,
-                            Message::Save,
-                            Message::Quit
-                        ]
-                    )
+                    ("manual-id", [Message::SetExcluded(_, true)])
+                        | (
+                            "exclusions",
+                            [
+                                Message::SetExcluded(_, false),
+                                Message::SetExcluded(_, true),
+                                Message::Show(Page::Settings)
+                            ]
+                        )
+                        | (
+                            "calendar",
+                            [
+                                Message::History(history::Action::Select(0)),
+                                Message::History(history::Action::Select(30))
+                            ]
+                        )
+                        | (
+                            "many-games",
+                            [Message::History(history::Action::ToggleOther)]
+                        )
+                        | (
+                            "today",
+                            [
+                                Message::Expand(_),
+                                Message::Show(Page::History),
+                                Message::Show(Page::Settings),
+                                Message::Hide(_)
+                            ]
+                        )
+                        | (
+                            "history",
+                            [
+                                Message::History(history::Action::Period(
+                                    playtime_tray::storage::Period::ThirtyDays
+                                )),
+                                Message::History(history::Action::Period(
+                                    playtime_tray::storage::Period::Month
+                                )),
+                                Message::History(history::Action::Previous),
+                                Message::History(history::Action::Select(1)),
+                                Message::History(history::Action::ToggleGames),
+                            ]
+                        )
+                        | (
+                            "settings",
+                            [
+                                Message::Warn(false),
+                                Message::AtLimit(false),
+                                Message::Sound(true),
+                                Message::TestNotification,
+                                Message::Save,
+                                Message::ManageApps,
+                                Message::Quit
+                            ]
+                        )
                 ),
                 "{name}: {messages:?}"
             );
@@ -783,5 +824,31 @@ fn calendar_pages_include_the_first_and_last_day_and_stop_at_today() -> Result<(
         date(2026, 12, 1)
     );
     assert_eq!(history.end(), date(2026, 12, 31));
+    Ok(())
+}
+
+#[test]
+fn app_exclusions_apply_without_a_limit_and_keep_unsaved_settings() -> Result<()> {
+    let (_dir, mut app, _delays) = desktop()?;
+    let id = AppId::new(440).unwrap();
+    let running = Message::Scanned(Some(BTreeSet::from([id])));
+    app.send_at(0, Message::Show(Page::Settings))?;
+    app.send_at(0, Message::Input("90".into()))?;
+    app.send_at(0, Message::ManageApps)?;
+    assert!(app.data.apps.as_ref().unwrap().rows.is_empty());
+    app.send_at(0, running.clone())?;
+    assert_eq!(app.data.apps.as_ref().unwrap().rows[0].0, id);
+    app.send_at(20, Message::SetExcluded(id, true))?;
+    assert!(!app.data.games[0].running);
+    app.send_at(60, running.clone())?;
+    app.send_at(80, Message::SetExcluded(id, false))?;
+    app.send_at(81, running.clone())?;
+    assert!(app.data.games[0].running);
+    app.send_at(91, Message::Scanned(Some(BTreeSet::new())))?;
+    assert_eq!(app.data.progress.played, Duration::from_secs(30));
+    app.send_at(91, Message::Show(Page::Settings))?;
+    assert!(app.data.apps.is_none());
+    assert_eq!(app.data.form.limit, "90");
+    assert_eq!(app.data.progress.limit, None);
     Ok(())
 }

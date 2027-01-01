@@ -50,6 +50,9 @@ enum Message {
     Warn(bool),
     AtLimit(bool),
     Sound(bool),
+    ManageApps,
+    FilterApps(String),
+    SetExcluded(AppId, bool),
     TestNotification,
     Delivered(Notice, std::result::Result<(), String>),
     Save,
@@ -73,6 +76,8 @@ struct Dashboard {
     page: Page,
     history: Option<history::State>,
     form: Form,
+    excluded: BTreeSet<AppId>,
+    apps: Option<settings::Apps>,
     delivery: Delivery,
 }
 
@@ -86,6 +91,8 @@ impl Dashboard {
             narrow: false,
             expanded: None,
             history: None,
+            excluded: BTreeSet::new(),
+            apps: None,
             page: if progress.limit.is_some() {
                 Page::Today
             } else {
@@ -118,6 +125,14 @@ impl Dashboard {
                 running: recorder.active().contains(&id),
             })
             .collect();
+        self.excluded.clone_from(recorder.excluded());
+        if let Some(apps) = &mut self.apps {
+            for game in self.games.iter().filter(|g| g.running) {
+                if !apps.rows.iter().any(|(id, _)| *id == game.id) {
+                    apps.rows.push((game.id, game.name.clone()));
+                }
+            }
+        }
         self.games.sort_by_key(|game| std::cmp::Reverse(game.time));
         if let Some((id, sessions)) = &mut self.expanded {
             *sessions = recorder.sessions(date, *id)?;
@@ -301,7 +316,9 @@ impl Desktop {
                 let mut alert = None;
                 self.data.paused = paused;
                 if let Some(active) = scan {
-                    refresh |= &active != self.recorder.active();
+                    refresh |= active
+                        .difference(self.recorder.excluded())
+                        .ne(self.recorder.active());
                     alert = self
                         .recorder
                         .observe_with_alerts(now, &active, &mut self.names)?;
@@ -345,14 +362,45 @@ impl Desktop {
                 // Clear the Playing label and close its displayed segment now.
                 self.refresh(date)?;
             }
+            Message::ManageApps if self.data.page == Page::Settings => {
+                self.data.apps = Some(settings::Apps {
+                    rows: self.recorder.known_apps(&mut self.names)?,
+                    query: String::new(),
+                });
+                return Ok(scroll_to_top());
+            }
+            Message::FilterApps(query) => {
+                if let Some(apps) = &mut self.data.apps {
+                    apps.query = query;
+                }
+            }
+            Message::SetExcluded(id, excluded) if self.data.apps.is_some() => {
+                let now = sample()?;
+                let date = if self.recorder.active().contains(&id) {
+                    now.local.date()
+                } else {
+                    self.data.date
+                };
+                let alert = self
+                    .recorder
+                    .set_excluded(now, id, excluded, &mut self.names)?;
+                if let Some(apps) = &mut self.data.apps {
+                    apps.rows = self.recorder.known_apps(&mut self.names)?;
+                }
+                self.refresh(date)?;
+                if let Some(alert) = alert {
+                    return Ok(Notice::Daily(alert).deliver(self.recorder.reminders().sound));
+                }
+            }
             Message::Show(page) => {
+                let leaving_apps = self.data.apps.take().is_some();
                 if page == Page::Settings && (self.data.page != page || self.window.is_none()) {
                     self.data.form = Form::new(self.data.progress.limit, self.recorder.reminders());
                     if self.data.delivery == Delivery::Sent {
                         self.data.delivery = Delivery::Idle;
                     }
                 }
-                let changed = self.data.page != page;
+                let changed = self.data.page != page || leaving_apps;
                 if page != Page::History {
                     self.data.history = None;
                 } else if self.data.history.is_none() {
@@ -377,11 +425,10 @@ impl Desktop {
                     && was_open
                     && let Some(id) = self.window
                 {
-                    use iced::widget::operation;
                     task = Task::batch([
                         task,
                         window::monitor_size(id).map(move |size| Message::Screen(id, size)),
-                        operation::snap_to("page", operation::RelativeOffset::START),
+                        scroll_to_top(),
                     ]);
                 }
                 return Ok(task);
@@ -396,6 +443,7 @@ impl Desktop {
             }
             Message::Hide(id) if self.window == Some(id) => {
                 self.data.expanded = None;
+                self.data.apps = None;
                 self.data.history = None;
                 return Ok(hide(&mut self.window));
             }
@@ -511,6 +559,11 @@ fn present(window: &mut Option<window::Id>) -> Task<Message> {
     let (id, open) = window::open(settings);
     *window = Some(id);
     open.then(|id| window::monitor_size(id).map(move |size| Message::Screen(id, size)))
+}
+
+fn scroll_to_top() -> Task<Message> {
+    use iced::widget::operation;
+    operation::snap_to("page", operation::RelativeOffset::START)
 }
 
 fn hide(window: &mut Option<window::Id>) -> Task<Message> {

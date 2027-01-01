@@ -36,6 +36,14 @@ Choose **By game** for a ranked breakdown of the entire period. Select **Other +
 | **G** | Switch between the selected day and By game. |
 | **A** | Expand or collapse Other in By game. |
 
+### App exclusions
+
+Open **Settings → App exclusions** to ignore a Steam tool, launcher or game. Search the apps Playtime Tray has seen, or enter a numeric Steam App ID and choose **Exclude Steam App ID** before the first launch. The list shows excluded apps first.
+
+**Exclude** takes effect immediately, even during play. Existing sessions and totals stay in History. Other games keep counting. Choose **Track** to count the app again from the next successful scan. Changes save independently of the daily limit and apply to both tray and terminal tracking.
+
+Exclusions match the Steam App ID. A launcher and game that share an ID are excluded together. The diagnostic `--once` command still shows all detected launches so you can find their IDs.
+
 ### Reminders
 
 In **Settings**, choose how many minutes before the limit you want an **Advance warning**. The suggested warning is 20 minutes. For shorter limits, enter a warning shorter than the limit or switch it off. **Notify at the limit** works independently. Neither alert stops your game.
@@ -90,7 +98,7 @@ Times in brackets show seconds since startup. Durations use hours, minutes and s
 
 The database lives at `$XDG_DATA_HOME/playtime-tray/playtime.sqlite3`, normally `~/.local/share/playtime-tray/playtime.sqlite3`. One watcher can write to this directory at a time. The `watcher.lock` file may remain after exit. The operating system releases the lock automatically.
 
-On the first watcher launch with a version 1 database, the app saves a private `playtime-v1-*.sqlite3` backup in the same directory before upgrading to version 2. The read-only `--today` command works with both versions. Existing limits of 20 minutes or less start with the advance warning off.
+On the first watcher launch with a version 1 or 2 database, the app saves a private `playtime-v1-*.sqlite3` or `playtime-v2-*.sqlite3` backup in the same directory before upgrading to version 3. The read-only `--today` command works with all three versions. Upgrading from version 1 leaves the advance warning off for limits of 20 minutes or less. The exclusion list starts empty.
 
 The tracker saves the daily total and open game sessions together on launches, exits, minute updates, day changes and clean shutdown. If the watcher crashes, the next run closes interrupted sessions at their last saved checkpoint. Up to about a minute of play may be lost. Time while the watcher was closed adds nothing.
 
@@ -100,7 +108,7 @@ On systems with logind, the watcher listens for sleep and resume over the system
 
 The detector checks process ownership and names in `/proc`. It reads launch arguments only for the current user's `reaper` processes, looking for `SteamLaunch` and a numeric `AppId=` before `--`. Multiple helpers for the same app count as one launch until the last helper exits. Steam can change this helper. It may also cover launchers, tools or shader preparation.
 
-The detector looks up names in Steam's local library files and the matching app manifest, falling back to `Steam app <id>`. The database stores observed app IDs and names, session times, local dates, elapsed playtime, daily targets, reminder preferences and daily alert attempts. The tracker makes no network requests and never saves process arguments or environments.
+The detector looks up names in Steam's local library files and the matching app manifest, falling back to `Steam app <id>`. The database stores observed app IDs and names, excluded IDs, session times, local dates, elapsed playtime, daily targets, reminder preferences and daily alert attempts. The tracker makes no network requests and never saves process arguments or environments.
 
 ## Development
 

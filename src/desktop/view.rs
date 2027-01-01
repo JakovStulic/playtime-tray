@@ -360,18 +360,7 @@ fn minutes_input<'a>(
         .size(15)
         .padding([8, 10])
         .width(76)
-        .style(|_, status| text_input::Style {
-            background: color!(0x121c2c).into(),
-            border: border::rounded(7).width(1).color(match status {
-                text_input::Status::Focused { .. } => MINT,
-                text_input::Status::Hovered => MUTED,
-                _ => LINE,
-            }),
-            value: TEXT,
-            placeholder: MUTED,
-            icon: MUTED,
-            selection: color!(0x28645b),
-        })
+        .style(input_style)
         .on_input(on_input)
         .on_submit_maybe(valid.then_some(Message::Save))
         .into()
@@ -399,6 +388,9 @@ fn switch(on: bool, toggle: fn(bool) -> Message) -> Element<'static, Message> {
 }
 
 fn settings(data: &Dashboard) -> Element<'_, Message> {
+    if let Some(apps) = &data.apps {
+        return app_exclusions(data, apps);
+    }
     let form = &data.form;
     let parsed = form.parse();
     let valid = parsed.is_ok();
@@ -511,20 +503,144 @@ fn settings(data: &Dashboard) -> Element<'_, Message> {
     .extend(status.map(|s| s.size(13).into()))
     .extend([
         rule(),
-        container(
-            button(text("Quit Playtime Tray").size(14).font(SEMI))
-                .padding([8, 16])
-                .style(|theme, status| button::Style {
-                    border: border::rounded(7).width(1).color(LINE),
-                    ..flat(theme, status)
-                })
-                .on_press(Message::Quit),
-        )
-        .center_x(Fill)
+        row![
+            secondary("App exclusions", Message::ManageApps),
+            secondary("Quit Playtime Tray", Message::Quit)
+        ]
+        .spacing(10)
         .into(),
         space().height(1).into(),
     ])
     .spacing(13)
     .width(Fill)
     .into()
+}
+
+fn input_style(_: &Theme, status: text_input::Status) -> text_input::Style {
+    text_input::Style {
+        background: color!(0x121c2c).into(),
+        border: border::rounded(7).width(1).color(match status {
+            text_input::Status::Focused { .. } => MINT,
+            text_input::Status::Hovered => MUTED,
+            _ => LINE,
+        }),
+        value: TEXT,
+        placeholder: MUTED,
+        icon: MUTED,
+        selection: color!(0x28645b),
+    }
+}
+
+fn secondary(label: &'static str, action: Message) -> Element<'static, Message> {
+    button(text(label).size(14).font(SEMI).width(Fill).center())
+        .width(Fill)
+        .padding([9, 4])
+        .style(|theme, status| button::Style {
+            border: border::rounded(7).width(1).color(LINE),
+            ..flat(theme, status)
+        })
+        .on_press(action)
+        .into()
+}
+
+fn app_exclusions<'a>(data: &Dashboard, apps: &'a super::settings::Apps) -> Element<'a, Message> {
+    let query = apps.query.trim();
+    let filter = query.to_lowercase();
+    let mut list = column![
+        row![
+            text("App exclusions").size(17).font(SEMI).width(Fill),
+            button(text("‹  Back").size(14))
+                .style(flat)
+                .on_press(Message::Show(Page::Settings))
+        ]
+        .align_y(Center),
+        text("Changes apply immediately. Existing playtime stays in History.")
+            .size(13)
+            .color(MUTED),
+        text_input("Search by name or enter a Steam App ID", &apps.query)
+            .size(14)
+            .padding(10)
+            .style(input_style)
+            .on_input(Message::FilterApps),
+    ]
+    .spacing(11)
+    .padding(iced::Padding::from(0).top(10).bottom(12))
+    .width(Fill);
+    let id = query
+        .parse::<super::AppId>()
+        .ok()
+        .filter(|_| query.bytes().all(|b| b.is_ascii_digit()));
+    let manual = id.filter(|id| !apps.rows.iter().any(|(known, _)| known == id));
+    if let Some(id) = manual {
+        list = list.push(
+            button(
+                text(format!("Exclude Steam App ID {id}"))
+                    .size(14)
+                    .center()
+                    .width(Fill),
+            )
+            .padding(9)
+            .width(Fill)
+            .style(|theme, status| button::Style {
+                background: Some(color!(0x2a4149).into()),
+                text_color: MINT,
+                ..flat(theme, status)
+            })
+            .on_press(Message::SetExcluded(id, true)),
+        );
+    }
+    let mut count = 0;
+    for (id, name) in &apps.rows {
+        if !filter.is_empty()
+            && !name.to_lowercase().contains(&filter)
+            && !id.to_string().contains(query)
+        {
+            continue;
+        }
+        count += 1;
+        let excluded = data.excluded.contains(id);
+        let state = if excluded {
+            "Excluded"
+        } else if data.games.iter().any(|g| g.id == *id && g.running) {
+            "Playing"
+        } else {
+            "Tracked"
+        };
+        let label = if excluded { "Track" } else { "Exclude" };
+        let action = button(text(label).size(13).font(SEMI).center().width(Fill))
+            .width(78)
+            .padding([7, 3])
+            .style(move |theme, status| button::Style {
+                border: border::rounded(7).width(1).color(LINE),
+                text_color: if excluded { MINT } else { TEXT },
+                ..flat(theme, status)
+            })
+            .on_press(Message::SetExcluded(*id, !excluded));
+        list = list.push(rule()).push(
+            row![
+                column![
+                    text(name).size(14).shaping(text::Shaping::Advanced),
+                    text(format!("{state} · ID {id}"))
+                        .size(12)
+                        .color(if excluded { color!(0xffc14b) } else { MUTED })
+                ]
+                .width(Fill)
+                .spacing(3),
+                action
+            ]
+            .spacing(10)
+            .align_y(Center),
+        );
+    }
+    if count == 0 && manual.is_none() {
+        let hint = if query.is_empty() {
+            "Apps appear here after their first launch. You can also enter an ID above."
+        } else if query.bytes().all(|b| b.is_ascii_digit()) {
+            "Enter a valid, nonzero Steam App ID."
+        } else {
+            "No matching apps."
+        };
+        list = list.push(text(hint).size(13).color(MUTED));
+    }
+    list.into()
 }

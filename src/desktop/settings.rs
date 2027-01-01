@@ -10,6 +10,11 @@ pub(super) enum Delivery {
     Failed,
 }
 
+pub(super) struct Apps {
+    pub rows: Vec<(super::AppId, String)>,
+    pub query: String,
+}
+
 pub(super) struct Form {
     pub limit: String,
     pub lead: String,
